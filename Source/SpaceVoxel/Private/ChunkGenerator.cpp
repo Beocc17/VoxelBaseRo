@@ -1,7 +1,7 @@
 #include "ChunkGenerator.h"
 #include "ChunkData.h"
 
-void ChunkGenerator::Generate(FChunkData& Chunk, int32 Seed)
+void ChunkGenerator::Generate(FChunkData& Chunk, int32 Seed, const FTerrainBlocks& Blocks)
 {
 	using namespace VoxelConstants;
 
@@ -29,11 +29,12 @@ void ChunkGenerator::Generate(FChunkData& Chunk, int32 Seed)
 
 				uint16 Id;
 				if (WorldZ > Height)     Id = BlockIds::Air;
-				else if (WorldZ == Height)    Id = BlockIds::Grass;
-				else if (WorldZ > Height - 4) Id = BlockIds::Dirt;
-				else                          Id = BlockIds::Stone;
+				else if (WorldZ == Height)    Id = Blocks.Grass;
+				else if (WorldZ > Height - 4) Id = Blocks.Dirt;
+				else                          Id = Blocks.Stone;
 
 				Chunk.Blocks[Index(X, Y, Z)] = Id;
+
 			}
 		}
 }

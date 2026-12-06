@@ -23,12 +23,8 @@ namespace VoxelConstants
 	}
 }
 
-// TEMPORAIRE : sera remplacé par le registre de blocs (identifiants texte + palette).
-// 0 doit rester l'air : un chunk fraîchement alloué est rempli de zéros.
+// Seul bloc connu du code : l'air. Tous les autres sont définis dans les fichiers JSON.
 namespace BlockIds
 {
 	constexpr uint16 Air = 0;
-	constexpr uint16 Stone = 1;
-	constexpr uint16 Dirt = 2;
-	constexpr uint16 Grass = 3;
 }
