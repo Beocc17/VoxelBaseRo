@@ -13,6 +13,7 @@ public class SpaceVoxel : ModuleRules
 
         PrivateDependencyModuleNames.AddRange(new string[] {  });
         PrivateDependencyModuleNames.Add("Json");
+		PrivateDependencyModuleNames.Add("ImageWrapper");
 
 
 		// Uncomment if you are using Slate UI

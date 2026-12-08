@@ -102,6 +102,27 @@ int32 FBlockRegistry::LoadFromDirectory(const FString& Dir)
 			Obj->TryGetStringField(TEXT("name"), Type.DisplayName);
 			Obj->TryGetBoolField(TEXT("solid"), Type.bSolid);
 			Obj->TryGetBoolField(TEXT("opaque"), Type.bOpaque);
+			
+			// Textures : "texture" = même image partout, "textures" = une image par face.
+			FString All, Top, Side, Bottom;
+			Obj->TryGetStringField(TEXT("texture"), All);
+			const TSharedPtr<FJsonObject>* Tex = nullptr;
+			if (Obj->TryGetObjectField(TEXT("textures"), Tex) && Tex)
+			{
+				(*Tex)->TryGetStringField(TEXT("all"), All);
+				(*Tex)->TryGetStringField(TEXT("top"), Top);
+				(*Tex)->TryGetStringField(TEXT("side"), Side);
+				(*Tex)->TryGetStringField(TEXT("bottom"), Bottom);
+			}
+			// Une face sans texture précise retombe sur "all". Aucun nom = pas de texture.
+			auto Pick = [&All](const FString& Specific)
+			{
+				const FString& S = Specific.IsEmpty() ? All : Specific;
+				return S.IsEmpty() ? FName(NAME_None) : FName(*S);
+			};
+			Type.TexTop = Pick(Top);
+			Type.TexSide = Pick(Side);
+			Type.TexBottom = Pick(Bottom);
 
 			const TArray<TSharedPtr<FJsonValue>>* Col = nullptr;
 			if (Obj->TryGetArrayField(TEXT("color"), Col) && Col->Num() >= 3)

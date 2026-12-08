@@ -11,6 +11,8 @@
 
 class UProceduralMeshComponent;
 class UMaterialInterface;
+class UTexture2D;
+class UMaterialInstanceDynamic;
 
 UCLASS()
 class SPACEVOXEL_API AChunkManager : public AActor
@@ -20,34 +22,30 @@ class SPACEVOXEL_API AChunkManager : public AActor
 public:
 	AChunkManager();
 	virtual void Tick(float DeltaSeconds) override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
+	// Seed du monde. En multijoueur, seule celle de l'hôte compte : les clients reçoivent la sienne.
 	UPROPERTY(EditAnywhere, Category = "Voxel")
 	int32 Seed = 12345;
 
-	// Rayon de chargement autour du joueur, en chunks. 4 → environ 128 blocs de distance.
 	UPROPERTY(EditAnywhere, Category = "Voxel")
 	int32 HorizontalRadius = 4;
 
-	// Bande verticale chargée : chunks Z = 0 .. VerticalChunks-1 (altitudes 0 à 63 pour 2).
 	UPROPERTY(EditAnywhere, Category = "Voxel")
 	int32 VerticalChunks = 2;
 
 	UPROPERTY(EditAnywhere, Category = "Voxel")
 	TObjectPtr<UMaterialInterface> ChunkMaterial;
 
-	// Budget : nombre max de chunks (re)meshés par frame. Baisse-le si tu vois des à-coups.
 	UPROPERTY(EditAnywhere, Category = "Voxel|Perf")
 	int32 MaxMeshPerFrame = 2;
 
-	// Nombre max de générations simultanées sur les threads de calcul.
 	UPROPERTY(EditAnywhere, Category = "Voxel|Perf")
 	int32 MaxPendingGenerations = 8;
 
-	// Dossier du monde : Saved/Worlds/<WorldName>/. Change le nom pour créer un nouveau monde.
 	UPROPERTY(EditAnywhere, Category = "Voxel|Save")
 	FString WorldName = TEXT("World1");
 
-	// Sauvegarde automatique des chunks modifiés. 0 = désactivée.
 	UPROPERTY(EditAnywhere, Category = "Voxel|Save")
 	float AutosaveSeconds = 30.f;
 
@@ -60,52 +58,95 @@ public:
 
 	const FBlockRegistry& GetRegistry() const { return Registry; }
 
-	// Vrai si les données de ce bloc sont prêtes (ou si on est hors de la bande verticale, donc vide).
-	// Le joueur s'en sert pour ne pas tomber à travers un chunk pas encore chargé.
+	// Atlas de textures, utilisé aussi par le HUD pour dessiner les icônes.
+	UTexture2D* GetAtlasTexture() const { return AtlasTexture; }
+
 	bool IsBlockLoaded(int32 X, int32 Y, int32 Z) const;
 
-	// Modifie un bloc (crée le chunk s'il est absent et qu'on pose un bloc) et remesh.
+	// Modifie un bloc LOCALEMENT (données + mesh). En réseau, on passe par MulticastBlockEdit.
 	bool SetBlock(int32 X, int32 Y, int32 Z, uint16 Id);
 
 	bool RaycastBlock(const FVector& Origin, const FVector& Dir, double MaxDist,
 		FIntVector& OutBlock, FIntVector& OutPlace) const;
 
+	// --- Réseau ---
+
+	// SERVEUR : la modification demandée est-elle cohérente avec l'état du monde ?
+	bool CanApplyEdit(int32 X, int32 Y, int32 Z, FName BlockName) const;
+
+	// Appelée par le serveur : s'exécute chez le serveur ET chez tous les clients.
+	// On envoie le NOM du bloc, pas son numéro (le numéro dépend des fichiers chargés).
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastBlockEdit(int32 X, int32 Y, int32 Z, FName BlockName);
+
+	// --- Rattrapage du monde ---
+
+    // SERVEUR : prépare l'état d'un chunk à envoyer. Renvoie false s'il est identique à la seed
+    // (rien à envoyer : le client a déjà généré la même chose).
+	bool BuildChunkSyncPayload(const FIntVector& Coord, TArray<uint8>& OutBytes) const;
+
+	// SERVEUR : une demande de client est-elle plausible ? (anti-abus)
+	bool IsValidSyncCoord(const FIntVector& Coord) const { return Coord.Z >= 0 && Coord.Z < VerticalChunks; }
+
+	// CLIENT : remplace un chunk chargé par la version du serveur.
+	void ApplyChunkSync(const FIntVector& Coord, const TArray<uint8>& Bytes);
+
+	// CLIENT : récupère jusqu'à Max chunks à demander au serveur (ignore ceux déjà déchargés).
+	void TakeSyncRequests(int32 Max, TArray<FIntVector>& Out);
+
 protected:
 	virtual void BeginPlay() override;
-
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
-	void UpdateFocus();                       // recalcule quoi charger / décharger si le joueur a changé de chunk
-	void LaunchGenerations();                 // lance des générations asynchrones (nearest first)
-	void CollectGenerated();                  // récupère les chunks générés par les threads
-	void MeshDirtyChunks();                   // remesh avec budget, les plus proches d'abord
+	void TryStartWorld();                     // démarre quand le registre ET la seed sont prêts
+	void UpdateFocus();                       // recalcule quoi charger / décharger
+	void LaunchGenerations();
+	void CollectGenerated();
+	void MeshDirtyChunks();
 	void MarkDirtyWithNeighbors(const FIntVector& Coord);
 	void RebuildChunk(const FIntVector& Coord);
 	void SaveModifiedChunks();
+	void QueueSyncIfClient(const FIntVector& Coord);
 
-	FWorldSave Save;
-	float AutosaveTimer = 0.f;
+	int32 MinDistSqToCenters(const FIntVector& Coord) const;
+	bool IsNearCenter(const FIntVector& Coord, int32 Radius) const;
 
-	FBlockRegistry Registry;
-	FTerrainBlocks TerrainBlocks;
+	// Seed envoyée par le serveur. MIN_int32 = "pas encore reçue" : c'est ce qui garantit que la
+	// valeur est toujours transmise (une valeur égale au défaut ne serait pas envoyée).
+	UPROPERTY(ReplicatedUsing = OnRep_WorldSeed)
+	int32 WorldSeed = MIN_int32;
 
-	// Données : structs simples, hors GC.
+	UPROPERTY()
+	TObjectPtr<UTexture2D> AtlasTexture;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> ChunkMaterialInstance;
+
+	UFUNCTION()
+	void OnRep_WorldSeed();
+
 	TMap<FIntVector, TSharedPtr<FChunkData>> Chunks;
 
-	// Visuels : UObject, donc UPROPERTY pour le GC.
 	UPROPERTY()
 	TMap<FIntVector, TObjectPtr<UProceduralMeshComponent>> ChunkMeshes;
 
-	// File des chunks terminés par les threads de calcul. Partagée (TSharedPtr) : les tâches
-	// qui tournent encore à l'arrêt du jeu gardent la file en vie, donc aucun pointeur ne pend.
 	TSharedPtr<TQueue<TSharedPtr<FChunkData>, EQueueMode::Mpsc>> Finished;
 
-	TSet<FIntVector> PendingCoords;   // générations en cours
-	TSet<FIntVector> DirtyMesh;       // chunks à (re)mesher
-	TArray<FIntVector> LoadQueue;     // à générer, triés : le plus proche est à la FIN du tableau
+	TSet<FIntVector> PendingCoords;
+	TSet<FIntVector> DirtyMesh;
+	TArray<FIntVector> LoadQueue;             // le plus proche est à la FIN
 
+	TArray<FIntVector> SyncQueue;    // chunks à demander au serveur (client uniquement)
+	TSet<FIntVector> SyncQueued;     // pour éviter les doublons dans la file
 
-	FIntVector CurrentCenter = FIntVector(0, 0, 0);
-	bool bHasCenter = false;
+	TArray<FIntVector> Centers;               // chunk de chaque joueur connu (tous sur le serveur)
+
+	FBlockRegistry Registry;
+	FTerrainBlocks TerrainBlocks;
+	FWorldSave Save;
+	float AutosaveTimer = 0.f;
+
+	bool bRegistryReady = false;
+	bool bWorldStarted = false;
 };

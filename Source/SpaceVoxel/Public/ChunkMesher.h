@@ -12,6 +12,7 @@ struct FChunkMeshData
 	TArray<int32> Triangles;   // 3 indices par triangle
 	TArray<FVector> Normals;
 	TArray<FColor> Colors;     // une couleur par type de bloc (atlas plus tard)
+	TArray<FVector2D> UV0;     // coordonnées de texture dans l'atlas
 };
 
 // Pointeurs vers les 6 chunks voisins. nullptr = voisin non chargé = air.

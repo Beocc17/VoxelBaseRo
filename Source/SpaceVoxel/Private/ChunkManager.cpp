@@ -1,22 +1,25 @@
 #include "ChunkManager.h"
-#include "ChunkGenerator.h"
 #include "ChunkMesher.h"
+#include "ChunkNetCodec.h"
 #include "ProceduralMeshComponent.h"
 #include "Async/Async.h"
-#include "Kismet/GameplayStatics.h"
-#include "GameFramework/Pawn.h"
 #include "Misc/Paths.h"
+#include "Net/UnrealNetwork.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/Pawn.h"
+#include "VoxelTextureAtlas.h"
+#include "Engine/Texture2D.h"
+#include "Materials/MaterialInstanceDynamic.h"
 
 namespace
 {
-	// Décalages vers les 6 voisins, dans le même ordre que FChunkNeighbors.
 	const FIntVector NeighborOffsets[6] =
 	{
 		FIntVector(1, 0, 0), FIntVector(-1, 0, 0), FIntVector(0, 1, 0),
 		FIntVector(0, -1, 0), FIntVector(0, 0, 1), FIntVector(0, 0, -1)
 	};
 
-	// Distance au carré entre deux coordonnées de chunk (pour trier du plus proche au plus loin).
 	int32 DistSq(const FIntVector& A, const FIntVector& B)
 	{
 		const FIntVector D = A - B;
@@ -26,11 +29,21 @@ namespace
 
 AChunkManager::AChunkManager()
 {
-	// On a maintenant besoin du Tick : c'est lui qui pilote le chargement.
 	PrimaryActorTick.bCanEverTick = true;
+
+	// Acteur répliqué : le serveur le synchronise avec les clients (ici, la seed + les RPC).
+	bReplicates = true;
+	// Toujours "pertinent" : tous les clients doivent le voir, quelle que soit la distance.
+	bAlwaysRelevant = true;
 
 	USceneComponent* Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 	SetRootComponent(Root);
+}
+
+void AChunkManager::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(AChunkManager, WorldSeed);
 }
 
 void AChunkManager::BeginPlay()
@@ -38,9 +51,8 @@ void AChunkManager::BeginPlay()
 	Super::BeginPlay();
 
 	Finished = MakeShared<TQueue<TSharedPtr<FChunkData>, EQueueMode::Mpsc>>();
-	bHasCenter = false;
 
-	// Charge les blocs depuis Content/Data/Blocks/*.json.
+	// Blocs depuis Content/Data/Blocks/*.json (hôte ET clients : mêmes fichiers requis).
 	const FString BlocksDir = FPaths::ProjectContentDir() / TEXT("Data/Blocks");
 	if (Registry.LoadFromDirectory(BlocksDir) == 0)
 	{
@@ -48,17 +60,29 @@ void AChunkManager::BeginPlay()
 		Registry.RegisterDefaults();
 	}
 
-	// Ouvre le monde sauvegardé. La seed du disque prime : sinon le terrain généré
-    // ne correspondrait plus aux chunks déjà sauvegardés.
-	const FString SaveDir = FPaths::ProjectSavedDir() / TEXT("Worlds") / WorldName;
-	const int32 WorldSeed = Save.Open(SaveDir, Registry, Seed);
-	if (WorldSeed != Seed)
+	// SEUL le serveur (ou le jeu solo) ouvre le monde sauvegardé et décide de la seed.
+	if (GetNetMode() != NM_Client)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("Seed du monde sauvegardé (%d) utilisée à la place de %d."), WorldSeed, Seed);
-		Seed = WorldSeed;
+		const FString SaveDir = FPaths::ProjectSavedDir() / TEXT("Worlds") / WorldName;
+		const int32 DiskSeed = Save.Open(SaveDir, Registry, Seed);
+		if (DiskSeed != Seed)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Seed du monde sauvegardé (%d) utilisée à la place de %d."), DiskSeed, Seed);
+			Seed = DiskSeed;
+		}
+		WorldSeed = Seed;   // répliquée vers les clients
 	}
 
-	// Résout les numéros utilisés par le terrain, une fois pour toutes.
+	// Atlas de textures : il doit être construit APRÈS le chargement du registre ET de la sauvegarde
+	// (qui peut y ajouter des blocs "manquants"), car il renseigne les cases de chaque bloc.
+	AtlasTexture = FVoxelTextureAtlas::Build(FPaths::ProjectDir() / TEXT("Data/Textures"), Registry);
+	if (ChunkMaterial && AtlasTexture)
+	{
+		// Matériau dynamique : le même matériau, mais avec NOTRE atlas dans le paramètre "Atlas".
+		ChunkMaterialInstance = UMaterialInstanceDynamic::Create(ChunkMaterial, this);
+		ChunkMaterialInstance->SetTextureParameterValue(TEXT("Atlas"), AtlasTexture);
+	}
+
 	TerrainBlocks.Stone = Registry.FindId(FName(TEXT("base:stone")));
 	TerrainBlocks.Dirt = Registry.FindId(FName(TEXT("base:dirt")));
 	TerrainBlocks.Grass = Registry.FindId(FName(TEXT("base:grass")));
@@ -67,18 +91,39 @@ void AChunkManager::BeginPlay()
 	{
 		UE_LOG(LogTemp, Error, TEXT("base:stone, base:dirt ou base:grass manquant : le terrain sera incorrect."));
 	}
+
+	bRegistryReady = true;
+	TryStartWorld();
+}
+
+void AChunkManager::OnRep_WorldSeed()
+{
+	// Chez un client : la seed de l'hôte vient d'arriver.
+	TryStartWorld();
+}
+
+void AChunkManager::TryStartWorld()
+{
+	// Deux conditions, dans un ordre quelconque : le registre est chargé (BeginPlay) ET la seed est connue.
+	if (bWorldStarted || !bRegistryReady || WorldSeed == MIN_int32) return;
+
+	Seed = WorldSeed;
+	bWorldStarted = true;
+	UE_LOG(LogTemp, Warning, TEXT("Monde démarré : seed %d, mode réseau %d."), Seed, static_cast<int32>(GetNetMode()));
 }
 
 void AChunkManager::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (!bWorldStarted) return;
 
 	UpdateFocus();
 	LaunchGenerations();
 	CollectGenerated();
 	MeshDirtyChunks();
 
-	if (AutosaveSeconds > 0.f)
+	// Seul le serveur sauvegarde.
+	if (GetNetMode() != NM_Client && AutosaveSeconds > 0.f)
 	{
 		AutosaveTimer += DeltaSeconds;
 		if (AutosaveTimer >= AutosaveSeconds)
@@ -89,67 +134,98 @@ void AChunkManager::Tick(float DeltaSeconds)
 	}
 }
 
+int32 AChunkManager::MinDistSqToCenters(const FIntVector& Coord) const
+{
+	int32 Best = MAX_int32;
+	for (const FIntVector& C : Centers) Best = FMath::Min(Best, DistSq(Coord, C));
+	return Best;
+}
+
+bool AChunkManager::IsNearCenter(const FIntVector& Coord, int32 Radius) const
+{
+	for (const FIntVector& C : Centers)
+	{
+		if (FMath::Abs(Coord.X - C.X) <= Radius && FMath::Abs(Coord.Y - C.Y) <= Radius) return true;
+	}
+	return false;
+}
+
 void AChunkManager::UpdateFocus()
 {
 	using namespace VoxelConstants;
+	const double ChunkWorld = ChunkSize * BlockSize;
 
-	// Chunk du joueur. Sans pawn (ex. test sans joueur), on charge autour de (0,0,0).
-	FIntVector Center(0, 0, 0);
-	if (const APawn* Pawn = UGameplayStatics::GetPlayerPawn(this, 0))
+	// Chunk de chaque joueur. Le serveur connaît tous les contrôleurs, un client seulement le sien.
+	TArray<FIntVector> NewCenters;
+	if (UWorld* World = GetWorld())
 	{
-		const FVector P = Pawn->GetActorLocation();
-		const double ChunkWorld = ChunkSize * BlockSize;   // taille d'un chunk en cm
-		Center = FIntVector(
-			FMath::FloorToInt(P.X / ChunkWorld),
-			FMath::FloorToInt(P.Y / ChunkWorld),
-			FMath::FloorToInt(P.Z / ChunkWorld));
-	}
-
-	// On ne recalcule que si le joueur a changé de chunk en X ou Y (le reste est coûteux).
-	const bool bMovedXY = !bHasCenter || Center.X != CurrentCenter.X || Center.Y != CurrentCenter.Y;
-	CurrentCenter = Center;
-	if (!bMovedXY) return;
-	bHasCenter = true;
-
-	// --- 1. Chunks voulus : un disque autour du joueur, sur toute la bande verticale ---
-	LoadQueue.Reset();
-	const int32 R = HorizontalRadius;
-	for (int32 Z = 0; Z < VerticalChunks; Z++)
-		for (int32 DY = -R; DY <= R; DY++)
-			for (int32 DX = -R; DX <= R; DX++)
-			{
-				if (DX * DX + DY * DY > R * R + R) continue;   // coins exclus : zone ronde
-
-				const FIntVector Coord(Center.X + DX, Center.Y + DY, Z);
-				if (!Chunks.Contains(Coord) && !PendingCoords.Contains(Coord))
-				{
-					LoadQueue.Add(Coord);
-				}
-			}
-
-	// Tri décroissant : Pop() retire le dernier élément, donc le plus PROCHE du joueur.
-	const FIntVector C = CurrentCenter;
-	LoadQueue.Sort([C](const FIntVector& A, const FIntVector& B)
+		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
 		{
-			return DistSq(A, C) > DistSq(B, C);
+			const APlayerController* PC = It->Get();
+			const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+			if (!Pawn) continue;
+
+			const FVector P = Pawn->GetActorLocation();
+			NewCenters.Add(FIntVector(
+				FMath::FloorToInt(P.X / ChunkWorld),
+				FMath::FloorToInt(P.Y / ChunkWorld),
+				FMath::FloorToInt(P.Z / ChunkWorld)));
+		}
+	}
+	if (NewCenters.Num() == 0) NewCenters.Add(FIntVector(0, 0, 0));   // aucun joueur encore : on charge autour de l'origine
+
+	// On ne recalcule que si un joueur a changé de chunk en X ou Y (ou si leur nombre a changé).
+	bool bChanged = NewCenters.Num() != Centers.Num();
+	if (!bChanged)
+	{
+		for (int32 i = 0; i < NewCenters.Num(); i++)
+		{
+			if (NewCenters[i].X != Centers[i].X || NewCenters[i].Y != Centers[i].Y) { bChanged = true; break; }
+		}
+	}
+	Centers = NewCenters;   // toujours à jour (Z compris : sert aux priorités de meshing)
+	if (!bChanged) return;
+
+	// --- 1. Chunks voulus : un disque autour de CHAQUE joueur ---
+	LoadQueue.Reset();
+	TSet<FIntVector> Wanted;
+	const int32 R = HorizontalRadius;
+	for (const FIntVector& C : Centers)
+		for (int32 Z = 0; Z < VerticalChunks; Z++)
+			for (int32 DY = -R; DY <= R; DY++)
+				for (int32 DX = -R; DX <= R; DX++)
+				{
+					if (DX * DX + DY * DY > R * R + R) continue;
+
+					const FIntVector Coord(C.X + DX, C.Y + DY, Z);
+					if (Chunks.Contains(Coord) || PendingCoords.Contains(Coord)) continue;
+
+					bool bAlready = false;
+					Wanted.Add(Coord, &bAlready);   // dédoublonne quand deux joueurs se chevauchent
+					if (!bAlready) LoadQueue.Add(Coord);
+				}
+
+	// Tri décroissant : Pop() retire le dernier, donc le chunk le plus proche d'UN joueur.
+	LoadQueue.Sort([this](const FIntVector& A, const FIntVector& B)
+		{
+			return MinDistSqToCenters(A) > MinDistSqToCenters(B);
 		});
 
-	// --- 2. Déchargement des chunks trop loin (avec une marge d'un chunk) ---
+	// --- 2. Déchargement : seulement ce qui est loin de TOUS les joueurs ---
 	const int32 UnloadR = HorizontalRadius + 1;
 	TArray<FIntVector> ToRemove;
-	for (const TPair<FIntVector, TSharedPtr<FChunkData>>& Pair : Chunks)
+	for (TPair<FIntVector, TSharedPtr<FChunkData>>& Pair : Chunks)
 	{
-		const FIntVector& K = Pair.Key;
-		if (FMath::Abs(K.X - Center.X) <= UnloadR && FMath::Abs(K.Y - Center.Y) <= UnloadR) continue;
+		if (IsNearCenter(Pair.Key, UnloadR)) continue;
 
-		// Un chunk modifié est écrit sur disque avant d'être déchargé.
-		if (Pair.Value->bModified)
+		// Un client ne sauvegarde jamais : il peut jeter un chunk modifié, car le serveur
+		// le lui renverra s'il revient. Le serveur, lui, l'écrit sur disque d'abord.
+		if (Pair.Value->bModified && GetNetMode() != NM_Client)
 		{
-			if (!Save.SaveChunk(*Pair.Value, Registry)) continue;   // échec : on le garde en mémoire
+			if (!Save.SaveChunk(*Pair.Value, Registry)) continue;   // échec : on le garde
 			Pair.Value->bModified = false;
 		}
-
-		ToRemove.Add(K);
+		ToRemove.Add(Pair.Key);
 	}
 
 	for (const FIntVector& K : ToRemove)
@@ -161,7 +237,6 @@ void AChunkManager::UpdateFocus()
 		Chunks.Remove(K);
 		DirtyMesh.Remove(K);
 
-		// Les voisins restants voient maintenant du vide à cet endroit : leurs faces changent.
 		for (const FIntVector& Offset : NeighborOffsets)
 		{
 			if (Chunks.Contains(K + Offset)) DirtyMesh.Add(K + Offset);
@@ -173,18 +248,16 @@ void AChunkManager::LaunchGenerations()
 {
 	while (PendingCoords.Num() < MaxPendingGenerations && LoadQueue.Num() > 0)
 	{
-		const FIntVector Coord = LoadQueue.Pop();   // le plus proche d'abord
+		const FIntVector Coord = LoadQueue.Pop();
 
-		// Entre-temps, SetBlock a pu créer ce chunk : on ne le régénère pas.
 		if (Chunks.Contains(Coord) || PendingCoords.Contains(Coord)) continue;
-
 		PendingCoords.Add(Coord);
 
 		TSharedPtr<TQueue<TSharedPtr<FChunkData>, EQueueMode::Mpsc>> Out = Finished;
 		const int32 SeedCopy = Seed;
 		const FTerrainBlocks TB = TerrainBlocks;
 
-		// Tout ce que la tâche emporte est une copie : elle n'accède jamais à "this".
+		// Sur un client, Save n'est jamais ouvert : bFromDisk reste faux.
 		const bool bFromDisk = Save.Has(Coord);
 		const TSharedPtr<const TArray<uint16>> Table = Save.GetLoadTable();
 		const FString SaveDir = Save.GetDir();
@@ -199,7 +272,6 @@ void AChunkManager::LaunchGenerations()
 				}
 				if (!NewChunk.IsValid())
 				{
-					// Pas de sauvegarde (ou fichier illisible) : on génère le terrain d'origine.
 					NewChunk = MakeShared<FChunkData>(Coord);
 					ChunkGenerator::Generate(*NewChunk, SeedCopy, TB);
 				}
@@ -220,20 +292,17 @@ void AChunkManager::CollectGenerated()
 		const FIntVector Coord = Done->Coord;
 		PendingCoords.Remove(Coord);
 
-		// Déjà créé entre-temps (SetBlock) : on garde celui-là, il contient des modifications.
-		if (Chunks.Contains(Coord)) continue;
-
-		// Le joueur s'est éloigné pendant la génération : on jette le résultat.
-		if (FMath::Abs(Coord.X - CurrentCenter.X) > UnloadR || FMath::Abs(Coord.Y - CurrentCenter.Y) > UnloadR) continue;
+		if (Chunks.Contains(Coord)) continue;               // créé entre-temps (SetBlock) : il contient des modifications
+		if (!IsNearCenter(Coord, UnloadR)) continue;        // plus près d'aucun joueur : on jette
 
 		Chunks.Add(Coord, Done);
+		QueueSyncIfClient(Coord);   // un client demande au serveur si ce chunk a été modifié
 		MarkDirtyWithNeighbors(Coord);
 	}
 }
 
 void AChunkManager::MarkDirtyWithNeighbors(const FIntVector& Coord)
 {
-	// Le nouveau chunk doit être meshé, et ses voisins aussi : leurs faces de bord changent.
 	DirtyMesh.Add(Coord);
 	for (const FIntVector& Offset : NeighborOffsets)
 	{
@@ -244,14 +313,13 @@ void AChunkManager::MarkDirtyWithNeighbors(const FIntVector& Coord)
 
 void AChunkManager::MeshDirtyChunks()
 {
-	// Budget par frame : on mesh les chunks les plus proches du joueur en premier.
 	for (int32 n = 0; n < MaxMeshPerFrame && DirtyMesh.Num() > 0; n++)
 	{
 		FIntVector Best(0, 0, 0);
 		int32 BestDist = MAX_int32;
 		for (const FIntVector& C : DirtyMesh)
 		{
-			const int32 D = DistSq(C, CurrentCenter);
+			const int32 D = MinDistSqToCenters(C);
 			if (D < BestDist) { BestDist = D; Best = C; }
 		}
 
@@ -265,7 +333,6 @@ void AChunkManager::RebuildChunk(const FIntVector& Coord)
 	const TSharedPtr<FChunkData>* Found = Chunks.Find(Coord);
 	if (!Found) return;
 
-	// Pointeurs vers les voisins (nullptr = pas chargé = air).
 	FChunkNeighbors Neighbors;
 	for (int32 i = 0; i < 6; i++)
 	{
@@ -279,7 +346,6 @@ void AChunkManager::RebuildChunk(const FIntVector& Coord)
 	TObjectPtr<UProceduralMeshComponent>* Existing = ChunkMeshes.Find(Coord);
 	UProceduralMeshComponent* Comp = Existing ? Existing->Get() : nullptr;
 
-	// Plus rien à afficher : on vide la section si elle existe.
 	if (Mesh.Vertices.Num() == 0)
 	{
 		if (Comp) Comp->ClearMeshSection(0);
@@ -287,7 +353,6 @@ void AChunkManager::RebuildChunk(const FIntVector& Coord)
 		return;
 	}
 
-	// Pas encore de composant visuel : on le crée.
 	if (!Comp)
 	{
 		Comp = NewObject<UProceduralMeshComponent>(this);
@@ -298,10 +363,13 @@ void AChunkManager::RebuildChunk(const FIntVector& Coord)
 		ChunkMeshes.Add(Coord, Comp);
 	}
 
-	// CreateMeshSection sur un index déjà utilisé REMPLACE la section : c'est notre remesh.
 	Comp->CreateMeshSection(0, Mesh.Vertices, Mesh.Triangles, Mesh.Normals,
-		TArray<FVector2D>(), Mesh.Colors, TArray<FProcMeshTangent>(), false);
-	Comp->SetMaterial(0, ChunkMaterial);
+		Mesh.UV0, Mesh.Colors, TArray<FProcMeshTangent>(), false);
+
+	UMaterialInterface* Mat = ChunkMaterialInstance
+		? static_cast<UMaterialInterface*>(ChunkMaterialInstance)
+		: ChunkMaterial.Get();
+	Comp->SetMaterial(0, Mat);
 
 	(*Found)->bNeedsRemesh = false;
 }
@@ -311,7 +379,6 @@ uint16 AChunkManager::GetBlock(int32 X, int32 Y, int32 Z) const
 	using namespace VoxelConstants;
 
 	const FIntVector ChunkCoord(X >> ChunkSizeBits, Y >> ChunkSizeBits, Z >> ChunkSizeBits);
-
 	const TSharedPtr<FChunkData>* Found = Chunks.Find(ChunkCoord);
 	if (!Found) return BlockIds::Air;
 
@@ -323,8 +390,6 @@ bool AChunkManager::IsBlockLoaded(int32 X, int32 Y, int32 Z) const
 	using namespace VoxelConstants;
 
 	const FIntVector ChunkCoord(X >> ChunkSizeBits, Y >> ChunkSizeBits, Z >> ChunkSizeBits);
-
-	// Hors de la bande verticale, il n'y a pas de terrain à attendre : c'est du vide.
 	if (ChunkCoord.Z < 0 || ChunkCoord.Z >= VerticalChunks) return true;
 
 	return Chunks.Contains(ChunkCoord);
@@ -345,11 +410,8 @@ bool AChunkManager::SetBlock(int32 X, int32 Y, int32 Z, uint16 Id)
 	}
 	else
 	{
-		// Chunk absent : on ne le crée que pour POSER un bloc.
 		if (Id == BlockIds::Air) return false;
 
-		// Même seed que le reste du monde : c'est le vrai terrain de cet endroit.
-		// S'il existe une sauvegarde de ce chunk (déchargé plus tôt), on la relit au lieu de régénérer.
 		if (Save.Has(ChunkCoord))
 		{
 			Chunk = FWorldSave::LoadChunkFile(Save.GetDir(), ChunkCoord, *Save.GetLoadTable());
@@ -361,6 +423,7 @@ bool AChunkManager::SetBlock(int32 X, int32 Y, int32 Z, uint16 Id)
 		}
 		Chunks.Add(ChunkCoord, Chunk);
 		bCreated = true;
+		QueueSyncIfClient(ChunkCoord);   // créé à partir de la seed : le serveur a peut-être d'autres modifications
 	}
 
 	const int32 LX = X & ChunkSizeMask;
@@ -374,7 +437,6 @@ bool AChunkManager::SetBlock(int32 X, int32 Y, int32 Z, uint16 Id)
 
 	if (bCreated)
 	{
-		// Un nouveau chunk change les faces de tous ses voisins existants.
 		for (const FIntVector& Offset : NeighborOffsets)
 		{
 			RebuildChunk(ChunkCoord + Offset);
@@ -393,10 +455,36 @@ bool AChunkManager::SetBlock(int32 X, int32 Y, int32 Z, uint16 Id)
 	return true;
 }
 
+bool AChunkManager::CanApplyEdit(int32 X, int32 Y, int32 Z, FName BlockName) const
+{
+	const uint16 Id = Registry.FindId(BlockName);
+	if (Id == FBlockRegistry::InvalidId) return false;   // bloc inconnu du serveur
+
+	const uint16 Current = GetBlock(X, Y, Z);
+	if (Id == BlockIds::Air) return Current != BlockIds::Air;   // casser : il faut un bloc à casser
+	return Current == BlockIds::Air;                            // poser : la case doit être libre
+}
+
+void AChunkManager::MulticastBlockEdit_Implementation(int32 X, int32 Y, int32 Z, FName BlockName)
+{
+	if (!bWorldStarted) return;
+
+	// Chaque machine traduit le NOM en SON numéro de bloc.
+	const uint16 Id = Registry.FindId(BlockName);
+	if (Id == FBlockRegistry::InvalidId)
+	{
+		UE_LOG(LogTemp, Warning,
+			TEXT("Bloc '%s' reçu par le réseau mais inconnu ici : mêmes fichiers de blocs chez l'hôte et le client ?"),
+			*BlockName.ToString());
+		return;
+	}
+
+	SetBlock(X, Y, Z, Id);
+}
+
 bool AChunkManager::RaycastBlock(const FVector& Origin, const FVector& Dir, double MaxDist,
 	FIntVector& OutBlock, FIntVector& OutPlace) const
 {
-	// Parcours de grille (DDA), même logique pour les 3 axes via des tableaux [0]=X [1]=Y [2]=Z.
 	const double O[3] = { Origin.X, Origin.Y, Origin.Z };
 	const double D[3] = { Dir.X, Dir.Y, Dir.Z };
 
@@ -451,6 +539,9 @@ bool AChunkManager::RaycastBlock(const FVector& Origin, const FVector& Dir, doub
 
 void AChunkManager::SaveModifiedChunks()
 {
+	// Un client n'a pas de dossier de monde ouvert : il ne doit surtout jamais écrire.
+	if (GetNetMode() == NM_Client) return;
+
 	int32 Saved = 0;
 	for (TPair<FIntVector, TSharedPtr<FChunkData>>& Pair : Chunks)
 	{
@@ -459,7 +550,7 @@ void AChunkManager::SaveModifiedChunks()
 
 		if (Save.SaveChunk(Chunk, Registry))
 		{
-			Chunk.bModified = false;   // désormais "modifié depuis la dernière sauvegarde"
+			Chunk.bModified = false;
 			Saved++;
 		}
 		else
@@ -472,6 +563,62 @@ void AChunkManager::SaveModifiedChunks()
 
 void AChunkManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	SaveModifiedChunks();   // dernière sauvegarde à l'arrêt du jeu
+	SaveModifiedChunks();
 	Super::EndPlay(EndPlayReason);
+}
+
+void AChunkManager::QueueSyncIfClient(const FIntVector& Coord)
+{
+	if (GetNetMode() != NM_Client) return;
+
+	bool bAlready = false;
+	SyncQueued.Add(Coord, &bAlready);
+	if (!bAlready) SyncQueue.Add(Coord);
+}
+
+void AChunkManager::TakeSyncRequests(int32 Max, TArray<FIntVector>& Out)
+{
+	while (Out.Num() < Max && SyncQueue.Num() > 0)
+	{
+		const FIntVector Coord = SyncQueue[0];
+		SyncQueue.RemoveAt(0);
+		SyncQueued.Remove(Coord);
+
+		// Déchargé entre-temps (le joueur s'est éloigné) : inutile de le demander.
+		if (Chunks.Contains(Coord)) Out.Add(Coord);
+	}
+}
+
+bool AChunkManager::BuildChunkSyncPayload(const FIntVector& Coord, TArray<uint8>& OutBytes) const
+{
+	TSharedPtr<FChunkData> Chunk;
+
+	if (const TSharedPtr<FChunkData>* Found = Chunks.Find(Coord))
+	{
+		// En mémoire : différent de la seed s'il est modifié depuis la dernière sauvegarde,
+		// ou s'il a déjà une sauvegarde (bModified repasse à faux après une sauvegarde).
+		if ((*Found)->bModified || Save.Has(Coord)) Chunk = *Found;
+	}
+	else if (Save.Has(Coord))
+	{
+		// Pas chargé chez le serveur (le client est peut-être en avance sur lui) : on lit le disque.
+		Chunk = FWorldSave::LoadChunkFile(Save.GetDir(), Coord, *Save.GetLoadTable());
+	}
+
+	if (!Chunk.IsValid()) return false;   // identique à la seed : rien à envoyer
+
+	ChunkNetCodec::Encode(*Chunk, Registry, OutBytes);
+	return true;
+}
+
+void AChunkManager::ApplyChunkSync(const FIntVector& Coord, const TArray<uint8>& Bytes)
+{
+	// Déchargé entre la demande et la réponse : on ignore.
+	if (!Chunks.Contains(Coord)) return;
+
+	TSharedPtr<FChunkData> NewChunk = ChunkNetCodec::Decode(Bytes, Coord, Registry);
+	if (!NewChunk.IsValid()) return;
+
+	Chunks.Add(Coord, NewChunk);   // remplace l'ancien : le serveur fait foi (bModified = false)
+	MarkDirtyWithNeighbors(Coord);
 }

@@ -10,6 +10,11 @@ struct FBlockType
 	FColor Color = FColor::Magenta;      // couleur de sommet (atlas de textures plus tard)
 	bool bSolid = true;                  // bloque le joueur et peut être visé
 	bool bOpaque = true;                 // cache les faces des blocs voisins
+	// Textures par face : noms de fichiers PNG sans extension. NAME_None = pas de texture.
+	FName TexTop, TexSide, TexBottom;
+
+	// Numéro de case dans l'atlas, renseigné par FTextureAtlas::Build. 0 = case blanche.
+	int32 TileTop = 0, TileSide = 0, TileBottom = 0;
 };
 
 // Table des blocs : numéro (uint16, utilisé dans les chunks) <-> définition.
@@ -38,6 +43,9 @@ public:
 
 	// Pierre, terre, herbe : filet de sécurité si aucun fichier JSON n'est trouvé.
 	void RegisterDefaults();
+	
+	// Accès en écriture à la table : réservé à l'assemblage de l'atlas.
+	TArray<FBlockType>& MutableTypes() { return Types; }
 
 private:
 	TArray<FBlockType> Types;          // l'indice = le numéro du bloc

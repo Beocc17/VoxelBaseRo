@@ -11,6 +11,8 @@ namespace VoxelConstants
 	constexpr int32 ChunkSize = 1 << ChunkSizeBits;                 // 32
 	constexpr int32 ChunkSizeMask = ChunkSize - 1;                    // 31
 	constexpr int32 ChunkVolume = ChunkSize * ChunkSize * ChunkSize;  // 32768
+	
+	constexpr int32 AtlasTilesPerRow = 16;
 
 	// Taille d'un bloc dans le monde : Unreal travaille en centimètres.
 	constexpr float BlockSize = 100.f;
