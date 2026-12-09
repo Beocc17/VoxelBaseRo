@@ -148,7 +148,7 @@ void AVoxelPlayer::Tick(float DeltaSeconds)
 		bGrounded = false;
 		Pos = MoveAxis(Pos, 2, VerticalSpeed * Dt);
 
-		if (Pos.Z < -30.0)
+		if (ChunkWorld->IsOutOfBounds(Pos))
 		{
 			Pos = SpawnPos;
 			VerticalSpeed = 0.0;
