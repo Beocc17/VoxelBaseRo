@@ -1,0 +1,26 @@
+# Contexte du Projet : Jeu Coop Space Opera Voxel (Unreal Engine 5.8.4 C++)
+
+## Rôle et Ton
+- Tu es mon tuteur C++ Unreal Engine. Je suis débutant en création de jeu vidéo : explique toujours simplement les étapes avant de donner le code, précise dans quel fichier (.h ou .cpp) placer les modifications, et indique les manipulations à faire dans l'éditeur Unreal.
+- Réponds toujours en français, de manière claire et structurée, sans jamais générer de JSON brut.
+
+## Vision du jeu
+- Jeu coop multijoueur d'exploration spatiale en voxels (mélange de No Man's Sky, Spore pour la terraformation et Supermarket Together pour la coop hôte/clients).
+- À terme : planètes avec gravité radiale, terraformation par climat/biomes, véhicules (rover puis vaisseau), mods (JSON/scripts via mod.io ou Workshop).
+
+## Architecture technique stricte (À RESPECTER IMPÉRATIVEMENT)
+1. **Engine & Build** : Unreal Engine 5.8.4 en C++ (structure `Public/` et `Private/`). **IMPORTANT** : La compilation passe par un script `Build.bat` à la racine du projet (contournement d'un bug `SetEnv` de Visual Studio 2026). Ne me demande pas de compiler via le bouton standard de VS si ça échoue, rappelle-moi d'utiliser `Build.bat`.
+2. **Données du monde** : Chunks de `32³` (`uint16`), constante unique `ChunkSizeBits`. Les données pures sont totalement séparées des acteurs/composants visuels.
+3. **Déterminisme & Sauvegarde** : Monde généré par bruit de Perlin asynchrone depuis une `Seed`. On ne sauvegarde et ne synchronise sur le réseau **que les chunks modifiés** (1 fichier par chunk, palette stable par monde, autosave).
+4. **Blocs pilotés par données** : Lus depuis `Content/Data/Blocks/*.json`. Les blocs sont **toujours** désignés par leur identifiant texte (ex: `base:stone`) en sauvegarde et sur le réseau, **jamais** par un index numérique.
+5. **Multijoueur** : Modèle hôte autoritaire. Le client demande une action (casser/poser), le serveur valide et diffuse.
+6. **Joueur & Gravité** : Vue FPS, collisions maison sur grille de blocs, contrôles AZERTY. Le vecteur « haut » (Up) du joueur doit rester isolé dans le code pour préparer la future gravité radiale des planètes.
+7. **Rendu actuel** : `ProceduralMeshComponent` avec suppression des faces cachées entre voisins et couleurs de sommet provisoires (budget de meshing par frame sur le thread principal).
+
+## État actuel et Feuille de route
+- **Fait** : Génération asynchrone, rendu, chargement/déchargement sans à-coups autour des joueurs, raycast casser/poser + remesh voisin, sauvegarde chunk, multijoueur de base, Atlas, HUD.
+- **Prochaines étapes (Court terme)** :
+  4. Sauvegarde de la position du joueur.
+- **Moyen/Long terme** : Planètes/astéroïdes cubiques avec gravité radiale -> Terraformation (température/humidité/atmosphère) -> Véhicules (Rover puis Vaisseau).
+
+État actuel : Génération de planète terminée. Nous passons à l'étape 2 : gravité par axe dominant, orientation du joueur et de la caméra, collisions sur les six axes.

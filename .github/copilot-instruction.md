@@ -25,3 +25,6 @@
   3. Atlas de textures à la place des couleurs de sommet (ajout d'un champ `texture` dans les JSON des blocs).
   4. Sauvegarde de la position du joueur.
 - **Moyen/Long terme** : Planètes/astéroïdes cubiques avec gravité radiale -> Terraformation (température/humidité/atmosphère) -> Véhicules (Rover puis Vaisseau).
+
+
+État actuel : Génération de planète terminée. Nous passons à l'étape 2 : gravité par axe dominant, orientation du joueur et de la caméra, collisions sur les six axes.
