@@ -17,18 +17,50 @@ namespace
 	constexpr double Skin = 0.001;
 	constexpr double MaxFallSpeed = 15.0;
 	constexpr double NetSendInterval = 1.0 / 30.0;   // 30 envois par seconde
+
+	// Décalages min et max de la boîte par rapport aux PIEDS, sur chaque axe monde.
+	// Sur les deux axes perpendiculaires au haut : +-Radius. Sur l'axe du haut : la boîte
+	// s'étend de 0 à Height dans le sens du haut (donc de -Height à 0 si le haut est négatif).
+	void BoxOffsets(const FIntVector& Up, FVector& MinOff, FVector& MaxOff)
+	{
+		MinOff = FVector(-Radius, -Radius, -Radius);
+		MaxOff = FVector(Radius, Radius, Radius);
+		for (int32 a = 0; a < 3; a++)
+		{
+			if (Up[a] > 0)      { MinOff[a] = 0.0;     MaxOff[a] = Height; }
+			else if (Up[a] < 0) { MinOff[a] = -Height; MaxOff[a] = 0.0; }
+		}
+	}
+
+	// L'axe du monde (avec son signe) le plus proche d'un vecteur.
+	FIntVector AxisFromVector(const FVector& V)
+	{
+		int32 Best = 0;
+		for (int32 a = 1; a < 3; a++)
+		{
+			if (FMath::Abs(V[a]) > FMath::Abs(V[Best])) Best = a;
+		}
+		FIntVector R(0, 0, 0);
+		R[Best] = V[Best] >= 0.0 ? 1 : -1;
+		return R;
+	}
+
+	// Indice (0=X, 1=Y, 2=Z) de l'axe non nul d'un haut.
+	int32 AxisIndex(const FIntVector& Up)
+	{
+		return Up.X != 0 ? 0 : (Up.Y != 0 ? 1 : 2);
+	}
 }
 
 AVoxelPlayer::AVoxelPlayer()
 {
 	PrimaryActorTick.bCanEverTick = true;
 
-	// Le GameMode crée un pion par joueur : plus d'auto-possession du joueur 0.
+	// Le GameMode crée un pion par joueur : pas d'auto-possession.
 	AutoPossessPlayer = EAutoReceiveInput::Disabled;
 
 	bReplicates = true;
-	// On réplique la position NOUS-MÊMES (NetPos). La réplication de mouvement intégrée renverrait
-	// aussi la position au joueur qui contrôle ce pion, ce qui le tirerait en arrière en permanence.
+	// On réplique la position NOUS-MÊMES (NetPos), pour ne pas tirer en arrière le joueur qui contrôle ce pion.
 	SetReplicateMovement(false);
 
 	bUseControllerRotationYaw = false;
@@ -40,6 +72,7 @@ AVoxelPlayer::AVoxelPlayer()
 
 	Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
 	Camera->SetupAttachment(Root);
+	// À hauteur des yeux, dans le repère du joueur : suit donc le "haut" quand il change.
 	Camera->SetRelativeLocation(FVector(0.0, 0.0, EyeHeight * VoxelConstants::BlockSize));
 
 	// Silhouette : le cube de base d'Unreal (100 cm), étiré aux dimensions du joueur.
@@ -48,27 +81,23 @@ AVoxelPlayer::AVoxelPlayer()
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeMesh(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	if (CubeMesh.Succeeded()) Body->SetStaticMesh(CubeMesh.Object);
 	Body->SetRelativeScale3D(FVector(Radius * 2.0, Radius * 2.0, Height));
-	Body->SetRelativeLocation(FVector(0.0, 0.0, Height * 0.5 * VoxelConstants::BlockSize));   // le cube est centré
+	Body->SetRelativeLocation(FVector(0.0, 0.0, Height * 0.5 * VoxelConstants::BlockSize));
 	Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	Body->SetOwnerNoSee(true);   // invisible pour le joueur qui l'incarne
+	Body->SetOwnerNoSee(true);
 }
 
 void AVoxelPlayer::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME_CONDITION(AVoxelPlayer, NetPos, COND_SkipOwner);
-	DOREPLIFETIME_CONDITION(AVoxelPlayer, NetYaw, COND_SkipOwner);
-	DOREPLIFETIME_CONDITION(AVoxelPlayer, NetPitch, COND_SkipOwner);
+	DOREPLIFETIME_CONDITION(AVoxelPlayer, NetRot, COND_SkipOwner);
 }
 
 void AVoxelPlayer::PawnClientRestart()
 {
 	Super::PawnClientRestart();
 
-	// Appelée chez le joueur qui contrôle ce pion : on prend la souris et on mémorise le point de départ.
-	SpawnPos = GetActorLocation() / VoxelConstants::BlockSize;
-	Yaw = GetActorRotation().Yaw;
-
+	// Appelée chez le joueur qui contrôle ce pion : on prend la souris.
 	if (APlayerController* PC = Cast<APlayerController>(GetController()))
 	{
 		PC->SetInputMode(FInputModeGameOnly());
@@ -98,8 +127,9 @@ void AVoxelPlayer::Tick(float DeltaSeconds)
 		// Sur un client, on glisse en douceur vers le dernier état reçu.
 		if (!HasAuthority() && !NetPos.IsNearlyZero())
 		{
+			const double Alpha = 1.0 - FMath::Exp(-15.0 * DeltaSeconds);
 			SetActorLocation(FMath::VInterpTo(GetActorLocation(), NetPos, DeltaSeconds, 15.f));
-			SetActorRotation(FRotator(0.f, NetYaw, 0.f));
+			SetActorRotation(FQuat::Slerp(GetActorQuat(), NetRot.Quaternion(), Alpha));
 		}
 		return;
 	}
@@ -108,50 +138,88 @@ void AVoxelPlayer::Tick(float DeltaSeconds)
 	APlayerController* PC = Cast<APlayerController>(GetController());
 	if (!PC) return;
 
+	// Première frame : on part de l'orientation donnée par le Player Start.
+	if (!bInitialized)
+	{
+		Orientation = GetActorQuat();
+		VisualRot = Orientation;
+		SpawnPos = GetActorLocation() / VoxelConstants::BlockSize;
+		bInitialized = true;
+	}
+
 	const double Dt = FMath::Min(DeltaSeconds, 0.05f);
 
-	// Regard
+	// --- Regard ---
 	float MouseX = 0.f, MouseY = 0.f;
 	PC->GetInputMouseDelta(MouseX, MouseY);
-	Yaw += MouseX * MouseSensitivity;
 	Pitch = FMath::Clamp(Pitch + MouseY * MouseSensitivity, -89.f, 89.f);
-	SetActorRotation(FRotator(0.f, Yaw, 0.f));
+
+	// Le lacet tourne autour du HAUT LOCAL. On l'applique aux deux orientations : le regard
+	// suit la souris sans retard, et seul le basculement de gravité est adouci.
+	const FQuat YawQ(FVector::UpVector, FMath::DegreesToRadians(MouseX * MouseSensitivity));
+	Orientation = (Orientation * YawQ).GetNormalized();
+	VisualRot = (VisualRot * YawQ).GetNormalized();
+
+	// --- Gravité : quel est le haut ici ? ---
+	FVector Pos = GetActorLocation() / VoxelConstants::BlockSize;
+	if (UpdateGravity(Pos))
+	{
+		Pos = Depenetrate(Pos);
+	}
+
+	// Rattrape en douceur l'orientation logique (surtout visible lors d'un basculement).
+	VisualRot = FQuat::Slerp(VisualRot, Orientation, 1.0 - FMath::Exp(-static_cast<double>(GravityTurnSpeed) * Dt)).GetNormalized();
+	SetActorRotation(VisualRot);
 	Camera->SetRelativeRotation(FRotator(Pitch, 0.f, 0.f));
 
+	if (GEngine)   // TEMPORAIRE : pour vérifier la gravité pendant les tests
+	{
+		GEngine->AddOnScreenDebugMessage(2, 0.f, FColor::Cyan,
+			FString::Printf(TEXT("Haut : %d %d %d"), GravityUp.X, GravityUp.Y, GravityUp.Z));
+	}
+
+	const FVector U(GravityUp.X, GravityUp.Y, GravityUp.Z);
+	const int32 UpAxis = AxisIndex(GravityUp);
+
 	// Si le chunk sous nos pieds n'est pas chargé, on attend : sinon on le traverserait.
-	const FVector F = GetActorLocation() / VoxelConstants::BlockSize;
 	const bool bGroundLoaded = ChunkWorld->IsBlockLoaded(
-		FMath::FloorToInt(F.X), FMath::FloorToInt(F.Y), FMath::FloorToInt(F.Z));
+		FMath::FloorToInt(Pos.X), FMath::FloorToInt(Pos.Y), FMath::FloorToInt(Pos.Z));
 
 	if (bGroundLoaded)
 	{
+		// --- Déplacement horizontal : dans le plan perpendiculaire au haut ---
 		const double H = (PC->IsInputKeyDown(KeyRight) ? 1.0 : 0.0) - (PC->IsInputKeyDown(KeyLeft) ? 1.0 : 0.0);
 		const double V = (PC->IsInputKeyDown(KeyForward) ? 1.0 : 0.0) - (PC->IsInputKeyDown(KeyBack) ? 1.0 : 0.0);
 
-		const FRotationMatrix YawMatrix(FRotator(0.f, Yaw, 0.f));
-		FVector Wish = YawMatrix.GetUnitAxis(EAxis::X) * V + YawMatrix.GetUnitAxis(EAxis::Y) * H;
+		FVector Wish = Orientation.GetForwardVector() * V + Orientation.GetRightVector() * H;
+		Wish -= U * FVector::DotProduct(Wish, U);   // sécurité : jamais de composante verticale
 		if (Wish.SizeSquared() > 1.0) Wish.Normalize();
 
 		const double Speed = PC->IsInputKeyDown(KeySprint) ? SprintSpeed : WalkSpeed;
 		const FVector Horizontal = Wish * (Speed * Dt);
 
+		// --- Saut et gravité (le long du haut) ---
 		if (bGrounded && PC->WasInputKeyJustPressed(KeyJump))
 		{
 			VerticalSpeed = FMath::Sqrt(2.0 * Gravity * JumpHeight);
 		}
 		VerticalSpeed = FMath::Max(VerticalSpeed - Gravity * Dt, -MaxFallSpeed);
 
-		FVector Pos = GetActorLocation() / VoxelConstants::BlockSize;
-		Pos = MoveAxis(Pos, 0, Horizontal.X);
-		Pos = MoveAxis(Pos, 1, Horizontal.Y);
+		// --- Application avec collisions : d'abord les deux axes horizontaux, puis l'axe du haut ---
+		for (int32 a = 0; a < 3; a++)
+		{
+			if (a != UpAxis) Pos = MoveAxis(Pos, a, Horizontal[a]);
+		}
 
-		bGrounded = false;
-		Pos = MoveAxis(Pos, 2, VerticalSpeed * Dt);
+		bGrounded = false;   // remis à vrai par MoveAxis si on touche le sol
+		Pos = MoveAxis(Pos, UpAxis, VerticalSpeed * Dt * GravityUp[UpAxis]);
 
+		// Très loin de la planète : retour au point de départ.
 		if (ChunkWorld->IsOutOfBounds(Pos))
 		{
 			Pos = SpawnPos;
 			VerticalSpeed = 0.0;
+			bGravityFresh = true;
 		}
 
 		SetActorLocation(Pos * VoxelConstants::BlockSize);
@@ -163,8 +231,58 @@ void AVoxelPlayer::Tick(float DeltaSeconds)
 
 	// Un client demande au serveur l'état des chunks qu'il vient de charger.
 	if (!HasAuthority()) PumpSyncRequests();
+
 	HandleBlockInteraction(PC);
 	PublishState(Dt);
+}
+
+bool AVoxelPlayer::UpdateGravity(const FVector& FeetBlocks)
+{
+	// Direction centre -> pieds.
+	const FVector Rel = FeetBlocks - ChunkWorld->GetPlanet().Center;
+
+	// Axe dominant : celui dont la composante est la plus grande.
+	int32 Best = 0;
+	for (int32 a = 1; a < 3; a++)
+	{
+		if (FMath::Abs(Rel[a]) > FMath::Abs(Rel[Best])) Best = a;
+	}
+
+	// On ne change d'axe que si le nouveau dépasse l'actuel de 10 % : sans cette marge,
+	// la gravité clignoterait en permanence sur les frontières à 45 degrés.
+	const int32 Cur = AxisIndex(GravityUp);
+	int32 Axis = Cur;
+	if (bGravityFresh || (Best != Cur && FMath::Abs(Rel[Best]) > FMath::Abs(Rel[Cur]) * 1.1))
+	{
+		Axis = Best;
+	}
+	bGravityFresh = false;
+
+	FIntVector NewUp(0, 0, 0);
+	NewUp[Axis] = Rel[Axis] >= 0.0 ? 1 : -1;
+	if (NewUp == GravityUp) return false;
+
+	// La rotation de 90 degrés qui amène l'ancien haut sur le nouveau, appliquée à l'orientation :
+	// le joueur garde son cap par rapport à la surface.
+	const FVector OldU(GravityUp.X, GravityUp.Y, GravityUp.Z);
+	const FVector NewU(NewUp.X, NewUp.Y, NewUp.Z);
+	Orientation = (FQuat::FindBetweenNormals(OldU, NewU) * Orientation).GetNormalized();
+
+	GravityUp = NewUp;
+	VerticalSpeed = 0.0;   // la vitesse était exprimée par rapport à l'ancien haut
+	return true;
+}
+
+FVector AVoxelPlayer::Depenetrate(FVector Pos) const
+{
+	// La boîte change de forme au basculement : si elle est dans un bloc, on la pousse vers le haut
+	// par petits pas (jusqu'à 1,2 bloc). La gravité la ramènera ensuite sur le sol.
+	const FVector U(GravityUp.X, GravityUp.Y, GravityUp.Z);
+	for (int32 i = 0; i < 12 && Overlaps(Pos, GravityUp); i++)
+	{
+		Pos += U * 0.1;
+	}
+	return Pos;
 }
 
 void AVoxelPlayer::PublishState(double Dt)
@@ -173,8 +291,7 @@ void AVoxelPlayer::PublishState(double Dt)
 	{
 		// Hôte ou jeu solo : on publie directement, la réplication fait le reste.
 		NetPos = GetActorLocation();
-		NetYaw = Yaw;
-		NetPitch = Pitch;
+		NetRot = GetActorRotation();
 		return;
 	}
 
@@ -182,22 +299,21 @@ void AVoxelPlayer::PublishState(double Dt)
 	if (NetSendTimer >= NetSendInterval)
 	{
 		NetSendTimer = 0.0;
-		ServerUpdateState(GetActorLocation(), Yaw, Pitch);
+		ServerUpdateState(GetActorLocation(), GetActorRotation());
 	}
 }
 
-void AVoxelPlayer::ServerUpdateState_Implementation(FVector Pos, float InYaw, float InPitch)
+void AVoxelPlayer::ServerUpdateState_Implementation(FVector Pos, FRotator Rot)
 {
 	// Exécutée sur le SERVEUR, pour le pion de ce client.
-	if (Pos.ContainsNaN()) return;   // paquet invalide : on l'ignore
+	if (Pos.ContainsNaN() || Rot.ContainsNaN()) return;   // paquet invalide : on l'ignore
 
 	SetActorLocation(Pos);
-	SetActorRotation(FRotator(0.f, InYaw, 0.f));
+	SetActorRotation(Rot);
 
 	// Les autres clients reçoivent ces valeurs par la réplication.
 	NetPos = Pos;
-	NetYaw = InYaw;
-	NetPitch = InPitch;
+	NetRot = Rot;
 }
 
 void AVoxelPlayer::ServerRequestEdit_Implementation(int32 X, int32 Y, int32 Z, FName BlockName)
@@ -205,8 +321,10 @@ void AVoxelPlayer::ServerRequestEdit_Implementation(int32 X, int32 Y, int32 Z, F
 	// Exécutée sur le SERVEUR. Un client ne décide jamais : il demande, le serveur vérifie.
 	if (!ChunkWorld) return;
 
-	// 1. Portée : le client prétend viser ce bloc, mais est-il assez près ?
-	const FVector Eye = GetActorLocation() / VoxelConstants::BlockSize + FVector(0.0, 0.0, EyeHeight);
+	// 1. Portée : l'oeil du joueur est au-dessus de ses pieds, dans la direction de SON haut.
+	const FVector Up = GetActorUpVector();
+	const FVector Feet = GetActorLocation() / VoxelConstants::BlockSize;
+	const FVector Eye = Feet + Up * EyeHeight;
 	const FVector Center(X + 0.5, Y + 0.5, Z + 0.5);
 	if (FVector::Dist(Eye, Center) > ReachBlocks + 2.0) return;   // petite marge pour la latence
 
@@ -215,7 +333,7 @@ void AVoxelPlayer::ServerRequestEdit_Implementation(int32 X, int32 Y, int32 Z, F
 
 	// 3. On n'enferme pas un joueur dans un bloc qu'il pose lui-même.
 	const bool bPlacing = ChunkWorld->GetRegistry().FindId(BlockName) != BlockIds::Air;
-	if (bPlacing && BoxOverlapsBlock(GetActorLocation() / VoxelConstants::BlockSize, FIntVector(X, Y, Z))) return;
+	if (bPlacing && BoxOverlapsBlock(Feet, AxisFromVector(Up), FIntVector(X, Y, Z))) return;
 
 	// 4. Accepté : exécuté chez le serveur ET chez tous les clients.
 	ChunkWorld->MulticastBlockEdit(X, Y, Z, BlockName);
@@ -225,62 +343,64 @@ FVector AVoxelPlayer::MoveAxis(FVector Pos, int32 Axis, double Delta)
 {
 	if (Delta == 0.0) return Pos;
 
+	FVector MinOff, MaxOff;
+	BoxOffsets(GravityUp, MinOff, MaxOff);
+
 	Pos[Axis] += Delta;
-	if (!Overlaps(Pos)) return Pos;
+	if (!Overlaps(Pos, GravityUp)) return Pos;   // aucune collision : mouvement accepté
 
-	switch (Axis)
+	// Collision : on recale le bord de la boîte contre la face du bloc rencontré.
+	// Vers le + : le bord max se colle contre la face basse du bloc. Vers le - : le bord min contre la face haute.
+	if (Delta > 0.0)
 	{
-	case 0:
-		Pos.X = Delta > 0.0
-			? FMath::FloorToDouble(Pos.X + Radius) - Radius - Skin
-			: FMath::CeilToDouble(Pos.X - Radius) + Radius + Skin;
-		break;
+		Pos[Axis] = FMath::FloorToDouble(Pos[Axis] + MaxOff[Axis]) - MaxOff[Axis] - Skin;
+	}
+	else
+	{
+		Pos[Axis] = FMath::CeilToDouble(Pos[Axis] + MinOff[Axis]) - MinOff[Axis] + Skin;
+	}
 
-	case 1:
-		Pos.Y = Delta > 0.0
-			? FMath::FloorToDouble(Pos.Y + Radius) - Radius - Skin
-			: FMath::CeilToDouble(Pos.Y - Radius) + Radius + Skin;
-		break;
-
-	case 2:
-		if (Delta > 0.0)
-		{
-			Pos.Z = FMath::FloorToDouble(Pos.Z + Height) - Height - Skin;
-		}
-		else
-		{
-			Pos.Z = FMath::FloorToDouble(Pos.Z) + 1.0 + Skin;
-			bGrounded = true;
-		}
-		VerticalSpeed = 0.0;
-		break;
+	// Sur l'axe du haut : descendre = aller dans le sens opposé au haut. On touche alors le sol.
+	if (GravityUp[Axis] != 0)
+	{
+		if (Delta * GravityUp[Axis] < 0.0) bGrounded = true;
+		VerticalSpeed = 0.0;   // on a touché quelque chose (sol ou plafond)
 	}
 	return Pos;
 }
 
-bool AVoxelPlayer::Overlaps(const FVector& Feet) const
+bool AVoxelPlayer::Overlaps(const FVector& Feet, const FIntVector& Up) const
 {
-	const int32 X0 = FMath::FloorToInt(Feet.X - Radius);
-	const int32 X1 = FMath::FloorToInt(Feet.X + Radius - 0.0001);
-	const int32 Y0 = FMath::FloorToInt(Feet.Y - Radius);
-	const int32 Y1 = FMath::FloorToInt(Feet.Y + Radius - 0.0001);
-	const int32 Z0 = FMath::FloorToInt(Feet.Z);
-	const int32 Z1 = FMath::FloorToInt(Feet.Z + Height - 0.0001);
+	FVector MinOff, MaxOff;
+	BoxOffsets(Up, MinOff, MaxOff);
+
+	// Bornes de la boîte converties en indices de blocs. Le -0.0001 évite de compter
+	// le bloc suivant quand un bord tombe pile sur un entier.
+	const int32 X0 = FMath::FloorToInt(Feet.X + MinOff.X);
+	const int32 X1 = FMath::FloorToInt(Feet.X + MaxOff.X - 0.0001);
+	const int32 Y0 = FMath::FloorToInt(Feet.Y + MinOff.Y);
+	const int32 Y1 = FMath::FloorToInt(Feet.Y + MaxOff.Y - 0.0001);
+	const int32 Z0 = FMath::FloorToInt(Feet.Z + MinOff.Z);
+	const int32 Z1 = FMath::FloorToInt(Feet.Z + MaxOff.Z - 0.0001);
 
 	for (int32 Z = Z0; Z <= Z1; Z++)
-		for (int32 Y = Y0; Y <= Y1; Y++)
-			for (int32 X = X0; X <= X1; X++)
-			{
-				if (ChunkWorld->IsSolid(X, Y, Z)) return true;
-			}
+	for (int32 Y = Y0; Y <= Y1; Y++)
+	for (int32 X = X0; X <= X1; X++)
+	{
+		if (ChunkWorld->IsSolid(X, Y, Z)) return true;
+	}
 	return false;
 }
 
-bool AVoxelPlayer::BoxOverlapsBlock(const FVector& Feet, const FIntVector& Block) const
+bool AVoxelPlayer::BoxOverlapsBlock(const FVector& Feet, const FIntVector& Up, const FIntVector& Block) const
 {
-	return Feet.X - Radius < Block.X + 1 && Feet.X + Radius > Block.X
-		&& Feet.Y - Radius < Block.Y + 1 && Feet.Y + Radius > Block.Y
-		&& Feet.Z < Block.Z + 1 && Feet.Z + Height > Block.Z;
+	FVector MinOff, MaxOff;
+	BoxOffsets(Up, MinOff, MaxOff);
+
+	// Deux boîtes se chevauchent si elles se chevauchent sur CHAQUE axe.
+	return Feet.X + MinOff.X < Block.X + 1 && Feet.X + MaxOff.X > Block.X
+		&& Feet.Y + MinOff.Y < Block.Y + 1 && Feet.Y + MaxOff.Y > Block.Y
+		&& Feet.Z + MinOff.Z < Block.Z + 1 && Feet.Z + MaxOff.Z > Block.Z;
 }
 
 void AVoxelPlayer::HandleBlockInteraction(APlayerController* PC)
@@ -294,7 +414,6 @@ void AVoxelPlayer::HandleBlockInteraction(APlayerController* PC)
 	}
 
 	// E ou molette vers le bas : bloc suivant. Molette vers le haut : bloc précédent.
-	// On tourne en boucle sur les blocs 1..Num-1 (le 0, l'air, est exclu).
 	int32 Delta = 0;
 	if (PC->WasInputKeyJustPressed(KeyNextBlock) || PC->WasInputKeyJustPressed(EKeys::MouseScrollDown)) Delta = 1;
 	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollUp)) Delta = -1;
@@ -303,7 +422,7 @@ void AVoxelPlayer::HandleBlockInteraction(APlayerController* PC)
 	{
 		const int32 Count = Reg.Num() - 1;
 		const int32 Index = static_cast<int32>(SelectedBlock) - 1 + Delta;
-		SelectedBlock = static_cast<uint16>(1 + ((Index % Count) + Count) % Count);   // modulo sûr pour les négatifs
+		SelectedBlock = static_cast<uint16>(1 + ((Index % Count) + Count) % Count);
 	}
 
 	const bool bBreak = PC->WasInputKeyJustPressed(KeyBreak);
@@ -316,8 +435,7 @@ void AVoxelPlayer::HandleBlockInteraction(APlayerController* PC)
 	FIntVector Hit, Place;
 	if (!ChunkWorld->RaycastBlock(Origin, Dir, ReachBlocks, Hit, Place)) return;
 
-	// On ne modifie plus rien ici : on DEMANDE au serveur, qui décide puis diffuse à tout le monde.
-	// (Si on EST le serveur, cet appel s'exécute directement.)
+	// On DEMANDE au serveur, qui décide puis diffuse à tout le monde.
 	if (bBreak)
 	{
 		ServerRequestEdit(Hit.X, Hit.Y, Hit.Z, Reg.Get(BlockIds::Air).Name);
@@ -325,7 +443,7 @@ void AVoxelPlayer::HandleBlockInteraction(APlayerController* PC)
 	else
 	{
 		const FVector Feet = GetActorLocation() / VoxelConstants::BlockSize;
-		if (!BoxOverlapsBlock(Feet, Place))
+		if (!BoxOverlapsBlock(Feet, GravityUp, Place))
 		{
 			ServerRequestEdit(Place.X, Place.Y, Place.Z, Reg.Get(SelectedBlock).Name);
 		}
