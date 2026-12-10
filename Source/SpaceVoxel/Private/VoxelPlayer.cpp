@@ -8,6 +8,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Net/UnrealNetwork.h"
 #include "UObject/ConstructorHelpers.h"
+#include "Materials/MaterialInterface.h"
 
 namespace
 {
@@ -84,6 +85,20 @@ AVoxelPlayer::AVoxelPlayer()
 	Body->SetRelativeLocation(FVector(0.0, 0.0, Height * 0.5 * VoxelConstants::BlockSize));
 	Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Body->SetOwnerNoSee(true);
+
+	// Dôme de ciel : sa rotation reste celle du MONDE (les étoiles ne bougent pas quand la gravité bascule).
+	SkyDome = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("SkyDome"));
+	SkyDome->SetupAttachment(Root);
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereMesh(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	if (SphereMesh.Succeeded()) SkyDome->SetStaticMesh(SphereMesh.Object);
+	SkyDome->SetRelativeScale3D(FVector(5000.0));   // sphère de 100 cm de diamètre : rayon de 2,5 km
+	SkyDome->SetUsingAbsoluteRotation(true);
+	SkyDome->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SkyDome->SetCastShadow(false);
+	SkyDome->bAffectDynamicIndirectLighting = false;   // ne doit pas éclairer le monde
+	SkyDome->bAffectDistanceFieldLighting = false;
+	SkyDome->SetOnlyOwnerSee(true);
+	SkyDome->SetVisibility(false);   // affiché une fois le matériau appliqué (évite une sphère grise)
 }
 
 void AVoxelPlayer::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -138,6 +153,14 @@ void AVoxelPlayer::Tick(float DeltaSeconds)
 	APlayerController* PC = Cast<APlayerController>(GetController());
 	if (!PC) return;
 
+	// Ciel étoilé : appliqué une seule fois, dès que le matériau est connu du monde.
+	if (!bSkyReady && ChunkWorld->SkyMaterial)
+	{
+		SkyDome->SetMaterial(0, ChunkWorld->SkyMaterial);
+		SkyDome->SetVisibility(true);
+		bSkyReady = true;
+	}
+
 	// Première frame : on part de l'orientation donnée par le Player Start.
 	if (!bInitialized)
 	{
@@ -171,12 +194,6 @@ void AVoxelPlayer::Tick(float DeltaSeconds)
 	VisualRot = FQuat::Slerp(VisualRot, Orientation, 1.0 - FMath::Exp(-static_cast<double>(GravityTurnSpeed) * Dt)).GetNormalized();
 	SetActorRotation(VisualRot);
 	Camera->SetRelativeRotation(FRotator(Pitch, 0.f, 0.f));
-
-	if (GEngine)   // TEMPORAIRE : pour vérifier la gravité pendant les tests
-	{
-		GEngine->AddOnScreenDebugMessage(2, 0.f, FColor::Cyan,
-			FString::Printf(TEXT("Haut : %d %d %d"), GravityUp.X, GravityUp.Y, GravityUp.Z));
-	}
 
 	const FVector U(GravityUp.X, GravityUp.Y, GravityUp.Z);
 	const int32 UpAxis = AxisIndex(GravityUp);

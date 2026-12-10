@@ -47,6 +47,24 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Voxel")
 	TObjectPtr<UMaterialInterface> ChunkMaterial;
 
+	// --- Ciel ---
+
+	// Matériau étoilé appliqué au dôme de chaque joueur (M_Sky, voir plus bas).
+	UPROPERTY(EditAnywhere, Category = "Voxel|Sky")
+	TObjectPtr<UMaterialInterface> SkyMaterial;
+
+	// Soleil : la Directional Light du niveau (trouvée automatiquement si le champ est vide).
+	UPROPERTY(EditAnywhere, Category = "Voxel|Sky")
+	TObjectPtr<AActor> Sun;
+
+	// Durée d'un jour complet, en secondes. 0 = soleil fixe.
+	UPROPERTY(EditAnywhere, Category = "Voxel|Sky")
+	float DayLengthSeconds = 600.f;
+
+	// Angle de départ du soleil, en degrés. -55 = ton réglage actuel (soleil haut au pôle nord).
+	UPROPERTY(EditAnywhere, Category = "Voxel|Sky")
+	float SunStartAngle = -55.f;
+
 	UPROPERTY(EditAnywhere, Category = "Voxel|Perf")
 	int32 MaxMeshPerFrame = 2;
 
@@ -127,6 +145,7 @@ private:
 	void RebuildChunk(const FIntVector& Coord);
 	void SaveModifiedChunks();
 	void QueueSyncIfClient(const FIntVector& Coord);
+	void UpdateSun();
 
 	int32 MinDistSqToCenters(const FIntVector& Coord) const;
 	bool IsNearCenter(const FIntVector& Coord, int32 Radius) const;

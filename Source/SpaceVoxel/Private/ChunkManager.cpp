@@ -8,9 +8,12 @@
 #include "Net/UnrealNetwork.h"
 #include "Engine/World.h"
 #include "Engine/Texture2D.h"
+#include "Engine/DirectionalLight.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/GameStateBase.h"
+#include "Kismet/GameplayStatics.h"
 
 namespace
 {
@@ -116,6 +119,7 @@ void AChunkManager::TryStartWorld()
 void AChunkManager::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	UpdateSun();
 	if (!bWorldStarted) return;
 
 	UpdateFocus();
@@ -636,4 +640,29 @@ void AChunkManager::ApplyChunkSync(const FIntVector& Coord, const TArray<uint8>&
 
 	Chunks.Add(Coord, NewChunk);   // remplace l'ancien : le serveur fait foi
 	MarkDirtyWithNeighbors(Coord);
+}
+
+void AChunkManager::UpdateSun()
+{
+	if (DayLengthSeconds <= 0.f) return;
+
+	// Soleil : trouvé une seule fois si le champ est vide.
+	if (!Sun)
+	{
+		Sun = UGameplayStatics::GetActorOfClass(this, ADirectionalLight::StaticClass());
+		if (!Sun) return;
+	}
+
+	// Horloge commune : le temps serveur est synchronisé chez tous les clients.
+	const AGameStateBase* GS = GetWorld() ? GetWorld()->GetGameState() : nullptr;
+	if (!GS) return;
+
+	const double T = GS->GetServerWorldTimeSeconds();
+	const double Angle = FMath::DegreesToRadians(
+		SunStartAngle + FMath::Fmod(T / DayLengthSeconds, 1.0) * 360.0);
+
+	// Une lumière directionnelle éclaire le long de son axe X : la direction tourne
+	// dans le plan X-Z, autour de l'axe Y. Les pôles Y restent donc au crépuscule en permanence.
+	const FVector Dir(FMath::Cos(Angle), 0.0, FMath::Sin(Angle));
+	Sun->SetActorRotation(FRotationMatrix::MakeFromX(Dir).ToQuat());
 }

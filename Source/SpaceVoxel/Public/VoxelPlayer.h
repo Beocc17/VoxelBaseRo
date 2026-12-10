@@ -98,6 +98,12 @@ private:
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UStaticMeshComponent> Body;
 
+	// Dôme de ciel : énorme sphère étoilée centrée sur nous, visible de nous seuls.
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<UStaticMeshComponent> SkyDome;
+
+	bool bSkyReady = false;   // le matériau du ciel a été appliqué
+
 	// État publié, reçu par les autres joueurs. COND_SkipOwner : on ne se renvoie pas sa propre position.
 	UPROPERTY(Replicated) FVector NetPos = FVector::ZeroVector;
 	UPROPERTY(Replicated) FRotator NetRot = FRotator::ZeroRotator;
