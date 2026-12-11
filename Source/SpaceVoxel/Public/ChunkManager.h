@@ -8,6 +8,7 @@
 #include "ChunkGenerator.h"
 #include "PlanetParams.h"
 #include "WorldSave.h"
+#include "VoxelBiomes.h"
 #include "ChunkManager.generated.h"
 
 class UProceduralMeshComponent;
@@ -24,6 +25,10 @@ public:
 	AChunkManager();
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	
+	// Mode créatif : blocs infinis, rien n'est collecté. Désactivé = inventaire actif (survie).
+	UPROPERTY(EditAnywhere, Category = "Voxel|Rules")
+	bool bCreativeMode = false;
 
 	// Seed du monde. En multijoueur, seule celle de l'hôte compte.
 	UPROPERTY(EditAnywhere, Category = "Voxel")
@@ -43,6 +48,21 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "Voxel|Planet")
 	double PlanetNoiseScale = 0.02;
+
+	// --- Climat de la planète. Doit être identique chez l'hôte et les clients (il vient du niveau). ---
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Voxel|Climate") double TemperatureBase = 0.8;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Voxel|Climate") double TemperatureLatitude = 0.6;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Voxel|Climate") double TemperatureNoise = 0.3;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Voxel|Climate") double HumidityBase = 0.5;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Voxel|Climate") double HumidityNoise = 0.5;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Voxel|Climate") double ClimateScale = 0.015;
+
+	// Utilisables depuis un Blueprint : biome et climat à une position MONDE (en centimètres).
+	UFUNCTION(BlueprintCallable, Category = "Voxel|Climate")
+	FString GetBiomeNameAt(FVector WorldLocation) const;
+
+	UFUNCTION(BlueprintCallable, Category = "Voxel|Climate")
+	void GetClimateAt(FVector WorldLocation, float& Temperature, float& Humidity) const;
 
 	UPROPERTY(EditAnywhere, Category = "Voxel")
 	TObjectPtr<UMaterialInterface> ChunkMaterial;
@@ -178,6 +198,9 @@ private:
 
 	TArray<FIntVector> SyncQueue;             // chunks à demander au serveur (client uniquement)
 	TSet<FIntVector> SyncQueued;
+
+	// Table des biomes, figée après le chargement et partagée en lecture seule avec les threads.
+	TSharedPtr<const FVoxelBiomeTable> Biomes;
 
 	FBlockRegistry Registry;
 	FTerrainBlocks TerrainBlocks;

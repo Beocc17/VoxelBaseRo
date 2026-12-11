@@ -75,6 +75,21 @@ void AVoxelHUD::DrawHUD()
 		{
 			DrawRect(FLinearColor(Type.Color), X, Y, Slot, Slot);
 		}
+
+		// Quantité possédée (hors mode créatif) ; case assombrie s'il n'en reste plus.
+		if (!Player->ChunkWorld->bCreativeMode)
+		{
+			const int32 Count = Player->CountOf(Type.Name);
+			if (Count <= 0)
+			{
+				DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.65f), X, Y, Slot, Slot);
+			}
+			else
+			{
+				DrawText(FString::FromInt(Count), FLinearColor::White, X + 3.f, Y + Slot - 16.f, nullptr, 0.9f);
+			}
+		}
+
 		X += Slot + Pad;
 	}
 

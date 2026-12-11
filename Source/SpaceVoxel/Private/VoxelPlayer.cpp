@@ -106,6 +106,7 @@ void AVoxelPlayer::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME_CONDITION(AVoxelPlayer, NetPos, COND_SkipOwner);
 	DOREPLIFETIME_CONDITION(AVoxelPlayer, NetRot, COND_SkipOwner);
+	DOREPLIFETIME_CONDITION(AVoxelPlayer, Inventory, COND_OwnerOnly);
 }
 
 void AVoxelPlayer::PawnClientRestart()
@@ -164,35 +165,46 @@ void AVoxelPlayer::Tick(float DeltaSeconds)
 	// Première frame : on part de l'orientation donnée par le Player Start.
 	if (!bInitialized)
 	{
-		Orientation = GetActorQuat();
-		VisualRot = Orientation;
 		SpawnPos = GetActorLocation() / VoxelConstants::BlockSize;
+		VisualUp = SpawnPos - ChunkWorld->GetPlanet().Center;
+		if (!VisualUp.Normalize()) VisualUp = FVector::UpVector;
+		Heading = GetActorForwardVector();
 		bInitialized = true;
 	}
 
 	const double Dt = FMath::Min(DeltaSeconds, 0.05f);
 
-	// --- Regard ---
+	// --- Regard : inclinaison verticale (pitch) ---
 	float MouseX = 0.f, MouseY = 0.f;
 	PC->GetInputMouseDelta(MouseX, MouseY);
 	Pitch = FMath::Clamp(Pitch + MouseY * MouseSensitivity, -89.f, 89.f);
 
-	// Le lacet tourne autour du HAUT LOCAL. On l'applique aux deux orientations : le regard
-	// suit la souris sans retard, et seul le basculement de gravité est adouci.
-	const FQuat YawQ(FVector::UpVector, FMath::DegreesToRadians(MouseX * MouseSensitivity));
-	Orientation = (Orientation * YawQ).GetNormalized();
-	VisualRot = (VisualRot * YawQ).GetNormalized();
-
-	// --- Gravité : quel est le haut ici ? ---
+	// --- Gravité LOGIQUE : axe dominant (sert aux collisions et au saut) ---
 	FVector Pos = GetActorLocation() / VoxelConstants::BlockSize;
 	if (UpdateGravity(Pos))
 	{
 		Pos = Depenetrate(Pos);
 	}
 
-	// Rattrape en douceur l'orientation logique (surtout visible lors d'un basculement).
-	VisualRot = FQuat::Slerp(VisualRot, Orientation, 1.0 - FMath::Exp(-static_cast<double>(GravityTurnSpeed) * Dt)).GetNormalized();
-	SetActorRotation(VisualRot);
+	// --- Haut VISUEL : direction centre -> joueur, continue sur toute la planète ---
+	FVector RadialUp = Pos - ChunkWorld->GetPlanet().Center;
+	if (!RadialUp.Normalize()) RadialUp = FVector::UpVector;
+
+	// Lissage léger : absorbe les à-coups près du centre de la planète, imperceptible ailleurs.
+	const double Follow = 1.0 - FMath::Exp(-static_cast<double>(GravityTurnSpeed) * Dt);
+	VisualUp += (RadialUp - VisualUp) * Follow;
+	if (!VisualUp.Normalize()) VisualUp = RadialUp;
+
+	// Le cap reste tangent au sol : on le re-projette quand le haut bouge, puis la souris le tourne autour du haut.
+	Heading -= VisualUp * FVector::DotProduct(Heading, VisualUp);
+	if (!Heading.Normalize())
+	{
+		const FVector Ref = FMath::Abs(VisualUp.Z) < 0.9 ? FVector::UpVector : FVector::XAxisVector;
+		Heading = FVector::CrossProduct(VisualUp, Ref).GetSafeNormal();
+	}
+	Heading = FQuat(VisualUp, FMath::DegreesToRadians(MouseX * MouseSensitivity)).RotateVector(Heading);
+
+	SetActorRotation(FRotationMatrix::MakeFromXZ(Heading, VisualUp).ToQuat());
 	Camera->SetRelativeRotation(FRotator(Pitch, 0.f, 0.f));
 
 	const FVector U(GravityUp.X, GravityUp.Y, GravityUp.Z);
@@ -208,9 +220,15 @@ void AVoxelPlayer::Tick(float DeltaSeconds)
 		const double H = (PC->IsInputKeyDown(KeyRight) ? 1.0 : 0.0) - (PC->IsInputKeyDown(KeyLeft) ? 1.0 : 0.0);
 		const double V = (PC->IsInputKeyDown(KeyForward) ? 1.0 : 0.0) - (PC->IsInputKeyDown(KeyBack) ? 1.0 : 0.0);
 
-		FVector Wish = Orientation.GetForwardVector() * V + Orientation.GetRightVector() * H;
-		Wish -= U * FVector::DotProduct(Wish, U);   // sécurité : jamais de composante verticale
-		if (Wish.SizeSquared() > 1.0) Wish.Normalize();
+		// Avant = notre cap, droite = perpendiculaire, dans le plan du sol VISUEL.
+		const FVector Right = FVector::CrossProduct(VisualUp, Heading);
+		FVector Wish = Heading * V + Right * H;
+		const double WishLen = FMath::Min(1.0, Wish.Size());   // intensité voulue (pas plus vite en diagonale)
+
+		// On se déplace dans le plan du sol LOGIQUE (perpendiculaire à l'axe de gravité) :
+		// on y projette, puis on rétablit l'intensité perdue par la projection.
+		Wish -= U * FVector::DotProduct(Wish, U);
+		Wish = Wish.GetSafeNormal() * WishLen;
 
 		const double Speed = PC->IsInputKeyDown(KeySprint) ? SprintSpeed : WalkSpeed;
 		const FVector Horizontal = Wish * (Speed * Dt);
@@ -279,12 +297,6 @@ bool AVoxelPlayer::UpdateGravity(const FVector& FeetBlocks)
 	NewUp[Axis] = Rel[Axis] >= 0.0 ? 1 : -1;
 	if (NewUp == GravityUp) return false;
 
-	// La rotation de 90 degrés qui amène l'ancien haut sur le nouveau, appliquée à l'orientation :
-	// le joueur garde son cap par rapport à la surface.
-	const FVector OldU(GravityUp.X, GravityUp.Y, GravityUp.Z);
-	const FVector NewU(NewUp.X, NewUp.Y, NewUp.Z);
-	Orientation = (FQuat::FindBetweenNormals(OldU, NewU) * Orientation).GetNormalized();
-
 	GravityUp = NewUp;
 	VerticalSpeed = 0.0;   // la vitesse était exprimée par rapport à l'ancien haut
 	return true;
@@ -352,7 +364,20 @@ void AVoxelPlayer::ServerRequestEdit_Implementation(int32 X, int32 Y, int32 Z, F
 	const bool bPlacing = ChunkWorld->GetRegistry().FindId(BlockName) != BlockIds::Air;
 	if (bPlacing && BoxOverlapsBlock(Feet, AxisFromVector(Up), FIntVector(X, Y, Z))) return;
 
-	// 4. Accepté : exécuté chez le serveur ET chez tous les clients.
+	// 4. Inventaire (hors mode créatif) : poser consomme un bloc, casser en ajoute un.
+	if (!ChunkWorld->bCreativeMode)
+	{
+		if (bPlacing)
+		{
+			if (!RemoveFromInventory(BlockName)) return;   // aucun bloc de ce type : refusé
+		}
+		else
+		{
+			AddToInventory(ChunkWorld->GetRegistry().Get(ChunkWorld->GetBlock(X, Y, Z)).Name);
+		}
+	}
+
+	// 5. Accepté : exécuté chez le serveur ET chez tous les clients.
 	ChunkWorld->MulticastBlockEdit(X, Y, Z, BlockName);
 }
 
@@ -460,7 +485,8 @@ void AVoxelPlayer::HandleBlockInteraction(APlayerController* PC)
 	else
 	{
 		const FVector Feet = GetActorLocation() / VoxelConstants::BlockSize;
-		if (!BoxOverlapsBlock(Feet, GravityUp, Place))
+		if (!BoxOverlapsBlock(Feet, GravityUp, Place)
+			&& (ChunkWorld->bCreativeMode || CountOf(Reg.Get(SelectedBlock).Name) > 0))
 		{
 			ServerRequestEdit(Place.X, Place.Y, Place.Z, Reg.Get(SelectedBlock).Name);
 		}
@@ -518,4 +544,36 @@ void AVoxelPlayer::PumpSyncRequests()
 	{
 		ServerRequestChunk(Coord);
 	}
+}
+
+int32 AVoxelPlayer::CountOf(FName Block) const
+{
+	for (const FInventorySlot& Slot : Inventory)
+	{
+		if (Slot.Block == Block) return Slot.Count;
+	}
+	return 0;
+}
+
+void AVoxelPlayer::AddToInventory(FName Block)
+{
+	for (FInventorySlot& Slot : Inventory)
+	{
+		if (Slot.Block == Block) { Slot.Count++; return; }
+	}
+	FInventorySlot NewSlot;
+	NewSlot.Block = Block;
+	NewSlot.Count = 1;
+	Inventory.Add(NewSlot);
+}
+
+bool AVoxelPlayer::RemoveFromInventory(FName Block)
+{
+	for (int32 i = 0; i < Inventory.Num(); i++)
+	{
+		if (Inventory[i].Block != Block) continue;
+		if (--Inventory[i].Count <= 0) Inventory.RemoveAt(i);
+		return true;
+	}
+	return false;
 }

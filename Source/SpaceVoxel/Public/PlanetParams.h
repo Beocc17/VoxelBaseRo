@@ -10,6 +10,16 @@ struct FPlanetParams
 	double Amplitude = 10.0;     // hauteur maximale des reliefs, au-dessus et au-dessous du rayon
 	double NoiseScale = 0.02;    // fréquence du relief (plus grand = plus de collines)
 
+	// --- Climat (valeurs de 0 = froid / sec à 1 = chaud / humide) ---
+	double TempBase = 0.8;          // température à l'équateur
+	double TempLatitude = 0.6;      // refroidissement vers les pôles (axe Z)
+	double TempNoise = 0.3;         // variation locale
+	double HumidityBase = 0.5;
+	double HumidityNoise = 0.5;
+	double ClimateScale = 0.015;    // taille des zones climatiques (plus grand = zones plus petites)
+	double TempOffset = 0.0;        // décalages globaux : c'est ce que la terraformation fera varier
+	double HumidityOffset = 0.0;
+
 	double OuterRadius() const { return Radius + Amplitude; }   // au-delà : toujours du vide
 	double InnerRadius() const { return Radius - Amplitude; }   // en deçà : toujours de la roche
 };

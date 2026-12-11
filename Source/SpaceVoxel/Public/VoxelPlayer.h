@@ -10,6 +10,15 @@ class UCameraComponent;
 class UStaticMeshComponent;
 class AChunkManager;
 
+// Une ligne d'inventaire : un type de bloc (par son NOM) et la quantité possédée.
+USTRUCT()
+struct FInventorySlot
+{
+	GENERATED_BODY()
+
+	UPROPERTY() FName Block;
+	UPROPERTY() int32 Count = 0;
+};
 // Joueur en première personne sur une planète. Position de l'Actor = les PIEDS.
 // Le "haut" est l'axe du monde le plus proche de la direction centre -> joueur (gravité par axe dominant).
 // Chaque joueur simule SON déplacement et le signale au serveur (le client fait foi : simple et
@@ -51,6 +60,9 @@ public:
 
 	// Lu par le HUD pour surligner le bloc sélectionné.
 	uint16 GetSelectedBlock() const { return SelectedBlock; }
+
+	// Quantité possédée d'un bloc (lu par le HUD).
+	int32 CountOf(FName Block) const;
 
 	// --- RPC (appels réseau) ---
 
@@ -108,11 +120,17 @@ private:
 	UPROPERTY(Replicated) FVector NetPos = FVector::ZeroVector;
 	UPROPERTY(Replicated) FRotator NetRot = FRotator::ZeroRotator;
 
+	// Inventaire géré par le SERVEUR, répliqué au seul propriétaire du pion.
+	UPROPERTY(Replicated)
+	TArray<FInventorySlot> Inventory;
+
+	void AddToInventory(FName Block);
+	bool RemoveFromInventory(FName Block);   // faux si on n'en possède pas
+
 	float Pitch = 0.f;
 
-	// Orientation LOGIQUE (sert au déplacement) et orientation AFFICHÉE (rattrape la première en douceur).
-	FQuat Orientation = FQuat::Identity;
-	FQuat VisualRot = FQuat::Identity;
+	FVector VisualUp = FVector::UpVector;        // haut visuel : direction centre -> joueur (continu)
+	FVector Heading = FVector::ForwardVector;    // cap du regard, toujours tangent au sol visuel
 
 	// Le haut, toujours un axe exact : (±1,0,0), (0,±1,0) ou (0,0,±1).
 	FIntVector GravityUp = FIntVector(0, 0, 1);

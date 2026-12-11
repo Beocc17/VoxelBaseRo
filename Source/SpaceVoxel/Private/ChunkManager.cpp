@@ -2,6 +2,7 @@
 #include "ChunkMesher.h"
 #include "ChunkNetCodec.h"
 #include "VoxelTextureAtlas.h"
+#include "VoxelClimate.h"
 #include "ProceduralMeshComponent.h"
 #include "Async/Async.h"
 #include "Misc/Paths.h"
@@ -91,11 +92,28 @@ void AChunkManager::BeginPlay()
 		UE_LOG(LogTemp, Error, TEXT("base:stone, base:dirt ou base:grass manquant : le terrain sera incorrect."));
 	}
 
+	// Biomes : lus depuis Content/Data/Biomes/*.json, puis figés (la table ne change plus).
+	TSharedRef<FVoxelBiomeTable> BiomeTable = MakeShared<FVoxelBiomeTable>();
+	if (BiomeTable->LoadFromDirectory(FPaths::ProjectContentDir() / TEXT("Data/Biomes")) == 0)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("Aucun biome trouvé : biome par défaut utilisé."));
+		BiomeTable->RegisterDefaults();
+	}
+	BiomeTable->ResolveBlocks(Registry, TerrainBlocks.Grass, TerrainBlocks.Dirt);
+	Biomes = BiomeTable;
+
 	// Forme de la planète : centrée sur l'origine du monde.
 	Planet.Center = FVector::ZeroVector;
 	Planet.Radius = PlanetRadius;
 	Planet.Amplitude = PlanetAmplitude;
 	Planet.NoiseScale = PlanetNoiseScale;
+
+	Planet.TempBase = TemperatureBase;
+	Planet.TempLatitude = TemperatureLatitude;
+	Planet.TempNoise = TemperatureNoise;
+	Planet.HumidityBase = HumidityBase;
+	Planet.HumidityNoise = HumidityNoise;
+	Planet.ClimateScale = ClimateScale;
 
 	bRegistryReady = true;
 	TryStartWorld();
@@ -278,6 +296,7 @@ void AChunkManager::LaunchGenerations()
 		const int32 SeedCopy = Seed;
 		const FTerrainBlocks TB = TerrainBlocks;
 		const FPlanetParams PL = Planet;
+		const TSharedPtr<const FVoxelBiomeTable> BT = Biomes;   // copie partagée, lecture seule
 
 		// Sur un client, Save n'est jamais ouvert : bFromDisk reste faux.
 		const bool bFromDisk = Save.Has(Coord);
@@ -285,7 +304,7 @@ void AChunkManager::LaunchGenerations()
 		const FString SaveDir = Save.GetDir();
 
 		AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask,
-			[Out, Coord, SeedCopy, TB, PL, bFromDisk, Table, SaveDir]()
+			[Out, Coord, SeedCopy, TB, PL, BT, bFromDisk, Table, SaveDir]()
 			{
 				TSharedPtr<FChunkData> NewChunk;
 				if (bFromDisk)
@@ -295,7 +314,7 @@ void AChunkManager::LaunchGenerations()
 				if (!NewChunk.IsValid())
 				{
 					NewChunk = MakeShared<FChunkData>(Coord);
-					ChunkGenerator::Generate(*NewChunk, SeedCopy, TB, PL);
+					ChunkGenerator::Generate(*NewChunk, SeedCopy, TB, PL, *BT);
 				}
 				Out->Enqueue(NewChunk);
 			});
@@ -443,7 +462,7 @@ bool AChunkManager::SetBlock(int32 X, int32 Y, int32 Z, uint16 Id)
 		if (!Chunk.IsValid())
 		{
 			Chunk = MakeShared<FChunkData>(ChunkCoord);
-			ChunkGenerator::Generate(*Chunk, Seed, TerrainBlocks, Planet);
+			ChunkGenerator::Generate(*Chunk, Seed, TerrainBlocks, Planet, *Biomes);
 		}
 		Chunks.Add(ChunkCoord, Chunk);
 		bCreated = true;
@@ -665,4 +684,24 @@ void AChunkManager::UpdateSun()
 	// dans le plan X-Z, autour de l'axe Y. Les pôles Y restent donc au crépuscule en permanence.
 	const FVector Dir(FMath::Cos(Angle), 0.0, FMath::Sin(Angle));
 	Sun->SetActorRotation(FRotationMatrix::MakeFromX(Dir).ToQuat());
+}
+
+FString AChunkManager::GetBiomeNameAt(FVector WorldLocation) const
+{
+	if (!bWorldStarted || !Biomes.IsValid()) return TEXT("?");
+
+	// Centimètres -> blocs, puis direction depuis le centre de la planète.
+	const FVector Rel = WorldLocation / VoxelConstants::BlockSize - Planet.Center;
+	double Temp, Hum;
+	VoxelClimate::Sample(Rel.GetSafeNormal(), Planet, Seed, Temp, Hum);
+	return Biomes->Select(Temp, Hum).DisplayName;
+}
+
+void AChunkManager::GetClimateAt(FVector WorldLocation, float& Temperature, float& Humidity) const
+{
+	const FVector Rel = WorldLocation / VoxelConstants::BlockSize - Planet.Center;
+	double Temp = 0.0, Hum = 0.0;
+	VoxelClimate::Sample(Rel.GetSafeNormal(), Planet, Seed, Temp, Hum);
+	Temperature = static_cast<float>(Temp);
+	Humidity = static_cast<float>(Hum);
 }

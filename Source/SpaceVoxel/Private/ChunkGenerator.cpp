@@ -1,7 +1,10 @@
 #include "ChunkGenerator.h"
 #include "ChunkData.h"
+#include "VoxelBiomes.h"
+#include "VoxelClimate.h"
 
-void ChunkGenerator::Generate(FChunkData& Chunk, int32 Seed, const FTerrainBlocks& Blocks, const FPlanetParams& Planet)
+void ChunkGenerator::Generate(FChunkData& Chunk, int32 Seed, const FTerrainBlocks& Blocks,
+	const FPlanetParams& Planet, const FVoxelBiomeTable& Biomes)
 {
 	using namespace VoxelConstants;
 
@@ -61,10 +64,25 @@ void ChunkGenerator::Generate(FChunkData& Chunk, int32 Seed, const FTerrainBlock
 					const double SurfaceR = Planet.Radius + N * Planet.Amplitude;
 					const double Depth = SurfaceR - R;   // > 0 : sous la surface
 
-					if (Depth < 0.0) Id = BlockIds::Air;
-					else if (Depth < 1.0) Id = Blocks.Grass;
-					else if (Depth < 4.0) Id = Blocks.Dirt;
-					else                  Id = Blocks.Stone;
+					if (Depth < 0.0)
+					{
+						Id = BlockIds::Air;
+					}
+					else if (Depth < 4.0)
+					{
+						// Couche de surface (4 blocs) : le biome dépend du climat à cet endroit.
+						double Temp, Hum;
+						VoxelClimate::Sample(Dir, Planet, Seed, Temp, Hum);
+						const FVoxelBiome& Biome = Biomes.Select(Temp, Hum);
+
+						if (Depth < 1.0)                      Id = Biome.Top;
+						else if (Depth < 1.0 + Biome.FillerDepth)  Id = Biome.Filler;
+						else                                       Id = Blocks.Stone;
+					}
+					else
+					{
+						Id = Blocks.Stone;
+					}
 				}
 
 				Chunk.Blocks[Index(X, Y, Z)] = Id;
