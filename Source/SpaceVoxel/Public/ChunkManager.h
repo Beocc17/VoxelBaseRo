@@ -16,6 +16,18 @@ class UMaterialInterface;
 class UTexture2D;
 class UMaterialInstanceDynamic;
 
+// Décalages de climat de la planète (ce que la terraformation fait varier).
+USTRUCT(BlueprintType)
+struct FClimateState
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Voxel|Climate") float TempOffset = 0.f;
+	UPROPERTY(BlueprintReadOnly, Category = "Voxel|Climate") float HumidityOffset = 0.f;
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnClimateChanged);
+
 UCLASS()
 class SPACEVOXEL_API AChunkManager : public AActor
 {
@@ -96,6 +108,24 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "Voxel|Save")
 	float AutosaveSeconds = 30.f;
+	
+	// --- Terraformation (hôte uniquement pour les deux premières) ---
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Voxel|Climate")
+	void SetClimateTarget(float Temperature, float Humidity);
+
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Voxel|Climate")
+	void AddClimateTarget(float DeltaTemperature, float DeltaHumidity);
+
+	UFUNCTION(BlueprintPure, Category = "Voxel|Climate")
+	FClimateState GetClimateState() const { return ClimateState; }
+
+	// Pour tes Blueprints : sons, couleur du ciel, interface...
+	UPROPERTY(BlueprintAssignable, Category = "Voxel|Climate")
+	FOnClimateChanged OnClimateChanged;
+
+	UPROPERTY(EditAnywhere, Category = "Voxel|Climate") float ClimateStepSeconds = 1.f;
+	UPROPERTY(EditAnywhere, Category = "Voxel|Climate") float ClimateStep = 0.02f;
+	UPROPERTY(EditAnywhere, Category = "Voxel|Perf") int32 MaxRefreshPerFrame = 1;
 
 	// Atlas de textures, utilisé aussi par le HUD pour dessiner les icônes.
 	UTexture2D* GetAtlasTexture() const { return AtlasTexture; }
@@ -187,6 +217,23 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UMaterialInstanceDynamic> ChunkMaterialInstance;
+	
+	UPROPERTY(ReplicatedUsing = OnRep_Climate)
+	FClimateState ClimateState;
+
+	UFUNCTION()
+	void OnRep_Climate();
+
+	void UpdateClimate(float DeltaSeconds);
+	void ApplyClimate();
+	bool RefreshChunk(FChunkData& Chunk) const;
+	void LoadClimate();
+	void SaveClimate() const;
+
+	FClimateState TargetClimate;       // hôte uniquement
+	float ClimateTimer = 0.f;
+	TArray<FIntVector> RefreshQueue;   // chunks à transformer
+	TSet<FIntVector> RefreshQueued;
 
 	TSharedPtr<TQueue<TSharedPtr<FChunkData>, EQueueMode::Mpsc>> Finished;
 

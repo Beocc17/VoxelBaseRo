@@ -46,6 +46,7 @@ void AChunkManager::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLif
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AChunkManager, WorldSeed);
+	DOREPLIFETIME(AChunkManager, ClimateState);
 }
 
 void AChunkManager::BeginPlay()
@@ -73,10 +74,11 @@ void AChunkManager::BeginPlay()
 			Seed = DiskSeed;
 		}
 		WorldSeed = Seed;
+		LoadClimate();
 	}
 
 	// Atlas de textures : APRÈS le registre et la sauvegarde (qui peut y ajouter des blocs "manquants").
-	AtlasTexture = FVoxelTextureAtlas::Build(FPaths::ProjectDir() / TEXT("Data/Textures"), Registry);
+	AtlasTexture = FVoxelTextureAtlas::Build(FPaths::ProjectContentDir() / TEXT("Data/Textures"), Registry);
 	if (ChunkMaterial && AtlasTexture)
 	{
 		ChunkMaterialInstance = UMaterialInstanceDynamic::Create(ChunkMaterial, this);
@@ -129,6 +131,8 @@ void AChunkManager::TryStartWorld()
 	if (bWorldStarted || !bRegistryReady || WorldSeed == MIN_int32) return;
 
 	Seed = WorldSeed;
+	Planet.TempOffset = ClimateState.TempOffset;
+	Planet.HumidityOffset = ClimateState.HumidityOffset;
 	bWorldStarted = true;
 	UE_LOG(LogTemp, Warning, TEXT("Monde démarré : seed %d, planète de rayon %.0f, mode réseau %d."),
 		Seed, Planet.Radius, static_cast<int32>(GetNetMode()));
@@ -143,6 +147,7 @@ void AChunkManager::Tick(float DeltaSeconds)
 	UpdateFocus();
 	LaunchGenerations();
 	CollectGenerated();
+	UpdateClimate(DeltaSeconds);
 	MeshDirtyChunks();
 
 	if (GetNetMode() != NM_Client && AutosaveSeconds > 0.f)
@@ -336,6 +341,7 @@ void AChunkManager::CollectGenerated()
 		if (Chunks.Contains(Coord)) continue;               // créé entre-temps (SetBlock)
 		if (!IsNearCenter(Coord, UnloadR)) continue;        // plus près d'aucun joueur : on jette
 
+		RefreshChunk(*Done);   // chunk lu sur disque, ou climat changé pendant la génération
 		Chunks.Add(Coord, Done);
 		QueueSyncIfClient(Coord);   // un client demande au serveur si ce chunk a été modifié
 		MarkDirtyWithNeighbors(Coord);
@@ -464,6 +470,7 @@ bool AChunkManager::SetBlock(int32 X, int32 Y, int32 Z, uint16 Id)
 			Chunk = MakeShared<FChunkData>(ChunkCoord);
 			ChunkGenerator::Generate(*Chunk, Seed, TerrainBlocks, Planet, *Biomes);
 		}
+		RefreshChunk(*Chunk);
 		Chunks.Add(ChunkCoord, Chunk);
 		bCreated = true;
 		QueueSyncIfClient(ChunkCoord);   // créé à partir de la seed : le serveur a peut-être d'autres modifications
@@ -583,6 +590,7 @@ void AChunkManager::SaveModifiedChunks()
 {
 	// Un client n'a pas de dossier de monde ouvert : il ne doit jamais écrire.
 	if (GetNetMode() == NM_Client) return;
+	SaveClimate();
 
 	int32 Saved = 0;
 	for (TPair<FIntVector, TSharedPtr<FChunkData>>& Pair : Chunks)
@@ -642,6 +650,7 @@ bool AChunkManager::BuildChunkSyncPayload(const FIntVector& Coord, TArray<uint8>
 	else if (Save.Has(Coord))
 	{
 		Chunk = FWorldSave::LoadChunkFile(Save.GetDir(), Coord, *Save.GetLoadTable());
+		if (Chunk.IsValid()) RefreshChunk(*Chunk);
 	}
 
 	if (!Chunk.IsValid()) return false;   // identique à la seed : rien à envoyer
@@ -657,6 +666,7 @@ void AChunkManager::ApplyChunkSync(const FIntVector& Coord, const TArray<uint8>&
 	TSharedPtr<FChunkData> NewChunk = ChunkNetCodec::Decode(Bytes, Coord, Registry);
 	if (!NewChunk.IsValid()) return;
 
+	RefreshChunk(*NewChunk);
 	Chunks.Add(Coord, NewChunk);   // remplace l'ancien : le serveur fait foi
 	MarkDirtyWithNeighbors(Coord);
 }

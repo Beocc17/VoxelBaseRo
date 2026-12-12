@@ -6,8 +6,7 @@
 struct FChunkData;
 class FVoxelBiomeTable;
 
-// Numéros des blocs utilisés par le terrain, résolus depuis le registre AVANT de lancer les
-// tâches asynchrones. Le générateur ne touche donc jamais au registre.
+// Numéros des blocs utilisés par le terrain, résolus AVANT de lancer les tâches asynchrones.
 struct FTerrainBlocks
 {
 	uint16 Stone = 0;
@@ -17,8 +16,12 @@ struct FTerrainBlocks
 
 namespace ChunkGenerator
 {
-	// Fonction pure : elle n'écrit que dans le chunk reçu, donc plusieurs chunks
-	// peuvent être générés en parallèle sans risque.
+	// Fonction pure : elle n'écrit que dans le chunk reçu.
 	void Generate(FChunkData& Chunk, int32 Seed, const FTerrainBlocks& Blocks,
+		const FPlanetParams& Planet, const FVoxelBiomeTable& Biomes);
+
+	// Recalcule la surface selon le climat actuel, sans toucher aux cases des joueurs.
+	// Renvoie true si au moins un bloc a changé.
+	bool RefreshSurface(FChunkData& Chunk, int32 Seed, const FTerrainBlocks& Blocks,
 		const FPlanetParams& Planet, const FVoxelBiomeTable& Biomes);
 }

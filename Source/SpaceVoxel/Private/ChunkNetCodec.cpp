@@ -6,7 +6,7 @@
 namespace
 {
 	constexpr uint32 NetMagic = 0x4E435856;   // "VXCN"
-	constexpr int32 NetVersion = 1;
+	constexpr int32 NetVersion = 2;
 }
 
 void ChunkNetCodec::Encode(const FChunkData& Chunk, const FBlockRegistry& Registry, TArray<uint8>& Out)
@@ -57,6 +57,11 @@ void ChunkNetCodec::Encode(const FChunkData& Chunk, const FBlockRegistry& Regist
 		Writer << RunIds[i];
 		Writer << RunCounts[i];
 	}
+
+	TArray<uint16> Edited = Chunk.EditedBlocks.Array();
+	int32 EditedCount = Edited.Num();
+	Writer << EditedCount;
+	for (uint16& E : Edited) Writer << E;
 }
 
 TSharedPtr<FChunkData> ChunkNetCodec::Decode(
@@ -111,5 +116,16 @@ TSharedPtr<FChunkData> ChunkNetCodec::Decode(
 		for (uint32 i = 0; i < Count; i++) Chunk->Blocks[Pos++] = Runtime;
 	}
 
-	return (Pos == VoxelConstants::ChunkVolume) ? Chunk : nullptr;
+	if (Pos != VoxelConstants::ChunkVolume) return nullptr;
+
+	int32 EditedCount = 0;
+	Reader << EditedCount;
+	if (Reader.IsError() || EditedCount < 0 || EditedCount > VoxelConstants::ChunkVolume) return nullptr;
+	for (int32 i = 0; i < EditedCount; i++)
+	{
+		uint16 E = 0;
+		Reader << E;
+		Chunk->EditedBlocks.Add(E);
+	}
+	return Reader.IsError() ? nullptr : Chunk;
 }

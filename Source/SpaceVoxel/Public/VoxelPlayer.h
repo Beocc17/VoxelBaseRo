@@ -82,6 +82,10 @@ public:
 	UFUNCTION(Client, Reliable)
 	void ClientReceiveChunkPart(FIntVector Coord, bool bLast, const TArray<uint8>& Data);
 
+	// Console : Climat -0.5 0
+	UFUNCTION(Exec)
+	void Climat(float Temperature, float Humidite);
+
 private:
 	// Déplace la boîte le long d'UN axe monde (0=X, 1=Y, 2=Z). Recale si collision.
 	FVector MoveAxis(FVector Pos, int32 Axis, double Delta);

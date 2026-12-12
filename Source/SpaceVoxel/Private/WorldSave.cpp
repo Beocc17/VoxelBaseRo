@@ -9,7 +9,7 @@
 namespace
 {
 	constexpr uint32 ChunkMagic = 0x48435856;   // "VXCH" en little-endian
-	constexpr int32 ChunkVersion = 1;
+	constexpr int32 ChunkVersion = 2;
 }
 
 FString FWorldSave::ChunkPath(const FString& InDir, const FIntVector& Coord)
@@ -166,6 +166,11 @@ bool FWorldSave::SaveChunk(const FChunkData& Chunk, const FBlockRegistry& Regist
 		Writer << RunIds[i];
 		Writer << RunCounts[i];
 	}
+	
+	TArray<uint16> Edited = Chunk.EditedBlocks.Array();
+	int32 EditedCount = Edited.Num();
+	Writer << EditedCount;
+	for (uint16& E : Edited) Writer << E;
 
 	// 4. Écriture dans un fichier temporaire puis renommage : un crash en pleine écriture
 	//    ne détruit pas l'ancienne sauvegarde.
@@ -189,7 +194,7 @@ TSharedPtr<FChunkData> FWorldSave::LoadChunkFile(
 	int32 Version = 0, Size = 0, Runs = 0;
 	Reader << Magic << Version << Size << Runs;
 
-	if (Reader.IsError() || Magic != ChunkMagic || Version != ChunkVersion || Size != VoxelConstants::ChunkSize)
+	if (Reader.IsError() || Magic != ChunkMagic || (Version != 1 && Version != ChunkVersion) || Size != VoxelConstants::ChunkSize)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("Sauvegarde illisible (en-tête) pour le chunk %s"), *Coord.ToString());
 		return nullptr;
@@ -219,6 +224,24 @@ TSharedPtr<FChunkData> FWorldSave::LoadChunkFile(
 	{
 		UE_LOG(LogTemp, Warning, TEXT("Sauvegarde incomplète pour le chunk %s"), *Coord.ToString());
 		return nullptr;
+	}
+
+	if (Version == 1)
+	{
+		Chunk->bNeedsEditRebuild = true;
+	}
+	else
+	{
+		int32 EditedCount = 0;
+		Reader << EditedCount;
+		if (Reader.IsError() || EditedCount < 0 || EditedCount > VoxelConstants::ChunkVolume) return nullptr;
+		for (int32 i = 0; i < EditedCount; i++)
+		{
+			uint16 E = 0;
+			Reader << E;
+			Chunk->EditedBlocks.Add(E);
+		}
+		if (Reader.IsError()) return nullptr;
 	}
 	return Chunk;
 }

@@ -577,3 +577,13 @@ bool AVoxelPlayer::RemoveFromInventory(FName Block)
 	}
 	return false;
 }
+
+void AVoxelPlayer::Climat(float Temperature, float Humidite)
+{
+	if (!HasAuthority() || !ChunkWorld)
+	{
+		if (GEngine) GEngine->AddOnScreenDebugMessage(-1, 3.f, FColor::Red, TEXT("Seul l'hôte peut changer le climat."));
+		return;
+	}
+	ChunkWorld->SetClimateTarget(Temperature, Humidite);
+}

@@ -3,88 +3,144 @@
 #include "VoxelBiomes.h"
 #include "VoxelClimate.h"
 
+namespace
+{
+	constexpr double SurfaceDepth = 4.0;
+
+	FVector SeedOffset(int32 Seed)
+	{
+		const double Off = (Seed % 10000) * 0.137;
+		return FVector(Off, Off * 2.1, Off * 0.7);
+	}
+
+	// Position du bloc (son centre), relative au centre de la planète.
+	FVector RelativePos(const FIntVector& Origin, int32 X, int32 Y, int32 Z, const FPlanetParams& Planet)
+	{
+		return FVector(
+			Origin.X + X + 0.5 - Planet.Center.X,
+			Origin.Y + Y + 0.5 - Planet.Center.Y,
+			Origin.Z + Z + 0.5 - Planet.Center.Z);
+	}
+
+	// LA règle du terrain, partagée par la génération et la terraformation.
+	uint16 NaturalBlock(const FVector& Rel, int32 Seed, const FVector& NoiseOffset,
+		const FTerrainBlocks& Blocks, const FPlanetParams& Planet, const FVoxelBiomeTable& Biomes)
+	{
+		const double R = Rel.Size();
+		if (R > Planet.OuterRadius()) return BlockIds::Air;
+		if (R < FMath::Max(Planet.InnerRadius() - SurfaceDepth, 1e-3)) return Blocks.Stone;
+
+		const FVector Dir = Rel / R;
+		const double N = FMath::Clamp<double>(
+			FMath::PerlinNoise3D(Dir * (Planet.Radius * Planet.NoiseScale) + NoiseOffset), -1.0, 1.0);
+		const double Depth = Planet.Radius + N * Planet.Amplitude - R;   // > 0 : sous la surface
+
+		if (Depth < 0.0) return BlockIds::Air;
+		if (Depth >= SurfaceDepth) return Blocks.Stone;
+
+		double Temp, Hum;
+		VoxelClimate::Sample(Dir, Planet, Seed, Temp, Hum);
+		const FVoxelBiome& Biome = Biomes.Select(Temp, Hum);
+
+		if (Depth < 1.0) return Biome.Top;
+		if (Depth < 1.0 + Biome.FillerDepth) return Biome.Filler;
+		return Blocks.Stone;
+	}
+
+	// Distance du centre du chunk au centre de la planète, et rayon de sa sphère englobante.
+	void ChunkBounds(const FChunkData& Chunk, const FPlanetParams& Planet, double& Dist, double& HalfDiag)
+	{
+		const double Half = VoxelConstants::ChunkSize * 0.5;
+		const FIntVector O = Chunk.Coord * VoxelConstants::ChunkSize;
+		Dist = (FVector(O.X + Half, O.Y + Half, O.Z + Half) - Planet.Center).Size();
+		HalfDiag = Half * 1.7320508;
+	}
+}
+
 void ChunkGenerator::Generate(FChunkData& Chunk, int32 Seed, const FTerrainBlocks& Blocks,
 	const FPlanetParams& Planet, const FVoxelBiomeTable& Biomes)
 {
 	using namespace VoxelConstants;
 
-	// Origine du chunk et centre du chunk, en coordonnées de BLOCS.
-	const FIntVector Origin = Chunk.Coord * ChunkSize;
-	const double Half = ChunkSize * 0.5;
-	const FVector ChunkCenter(Origin.X + Half, Origin.Y + Half, Origin.Z + Half);
+	Chunk.AppliedTemp = Planet.TempOffset;
+	Chunk.AppliedHum = Planet.HumidityOffset;
 
-	const double Dist = (ChunkCenter - Planet.Center).Size();
-	const double HalfDiag = Half * 1.7320508;   // sqrt(3) × demi-côté : rayon de la sphère qui englobe le cube
+	double Dist, HalfDiag;
+	ChunkBounds(Chunk, Planet, Dist, HalfDiag);
 
-	// 1. Chunk entièrement dans le vide : il est déjà rempli de zéros (air).
-	if (Dist - HalfDiag > Planet.OuterRadius()) return;
+	if (Dist - HalfDiag > Planet.OuterRadius()) return;   // vide : déjà rempli d'air
 
-	// 2. Chunk entièrement enfoui : même au point le plus proche de la surface, on est
-	//    à plus de 4 blocs de profondeur. C'est de la pierre partout, sans calcul de bruit.
-	const double DeepLimit = Planet.InnerRadius() - 4.0;
-	if (Dist + HalfDiag < DeepLimit)
+	if (Dist + HalfDiag < Planet.InnerRadius() - SurfaceDepth)   // enfoui : pierre partout
 	{
 		for (uint16& B : Chunk.Blocks) B = Blocks.Stone;
 		return;
 	}
 
-	// 3. Chunk de surface : on décide bloc par bloc.
-	// Décalage dérivé de la seed : deux seeds donnent deux planètes différentes.
-	const double Off = (Seed % 10000) * 0.137;
-	const FVector NoiseOffset(Off, Off * 2.1, Off * 0.7);
+	const FIntVector Origin = Chunk.Coord * ChunkSize;
+	const FVector NoiseOffset = SeedOffset(Seed);
 
 	for (int32 Z = 0; Z < ChunkSize; Z++)
 		for (int32 Y = 0; Y < ChunkSize; Y++)
 			for (int32 X = 0; X < ChunkSize; X++)
 			{
-				// Centre du bloc, relatif au centre de la planète.
-				const FVector Rel(
-					Origin.X + X + 0.5 - Planet.Center.X,
-					Origin.Y + Y + 0.5 - Planet.Center.Y,
-					Origin.Z + Z + 0.5 - Planet.Center.Z);
-				const double R = Rel.Size();
-
-				uint16 Id;
-				if (R > Planet.OuterRadius())
-				{
-					Id = BlockIds::Air;
-				}
-				else if (R < FMath::Max(DeepLimit, 1e-3))
-				{
-					Id = Blocks.Stone;
-				}
-				else
-				{
-					// Le bruit dépend de la DIRECTION (pas de la position) : il est continu sur toute
-					// la sphère. Le résultat est borné à [-1, 1] pour garantir les rayons annoncés.
-					const FVector Dir = Rel / R;
-					const double N = FMath::Clamp<double>(
-						FMath::PerlinNoise3D(Dir * (Planet.Radius * Planet.NoiseScale) + NoiseOffset), -1.0, 1.0);
-
-					const double SurfaceR = Planet.Radius + N * Planet.Amplitude;
-					const double Depth = SurfaceR - R;   // > 0 : sous la surface
-
-					if (Depth < 0.0)
-					{
-						Id = BlockIds::Air;
-					}
-					else if (Depth < 4.0)
-					{
-						// Couche de surface (4 blocs) : le biome dépend du climat à cet endroit.
-						double Temp, Hum;
-						VoxelClimate::Sample(Dir, Planet, Seed, Temp, Hum);
-						const FVoxelBiome& Biome = Biomes.Select(Temp, Hum);
-
-						if (Depth < 1.0)                      Id = Biome.Top;
-						else if (Depth < 1.0 + Biome.FillerDepth)  Id = Biome.Filler;
-						else                                       Id = Blocks.Stone;
-					}
-					else
-					{
-						Id = Blocks.Stone;
-					}
-				}
-
-				Chunk.Blocks[Index(X, Y, Z)] = Id;
+				Chunk.Blocks[Index(X, Y, Z)] = NaturalBlock(
+					RelativePos(Origin, X, Y, Z, Planet), Seed, NoiseOffset, Blocks, Planet, Biomes);
 			}
+}
+
+bool ChunkGenerator::RefreshSurface(FChunkData& Chunk, int32 Seed, const FTerrainBlocks& Blocks,
+	const FPlanetParams& Planet, const FVoxelBiomeTable& Biomes)
+{
+	using namespace VoxelConstants;
+
+	// Ancienne sauvegarde : tout ce qui diffère du terrain d'origine (climat à 0) vient d'un joueur.
+	if (Chunk.bNeedsEditRebuild)
+	{
+		FPlanetParams Original = Planet;
+		Original.TempOffset = 0.0;
+		Original.HumidityOffset = 0.0;
+
+		FChunkData Reference(Chunk.Coord);
+		Generate(Reference, Seed, Blocks, Original, Biomes);
+		for (int32 I = 0; I < ChunkVolume; I++)
+		{
+			if (Chunk.Blocks[I] != Reference.Blocks[I]) Chunk.EditedBlocks.Add(static_cast<uint16>(I));
+		}
+		Chunk.bNeedsEditRebuild = false;
+	}
+
+	if (Chunk.AppliedTemp == Planet.TempOffset && Chunk.AppliedHum == Planet.HumidityOffset) return false;
+	Chunk.AppliedTemp = Planet.TempOffset;
+	Chunk.AppliedHum = Planet.HumidityOffset;
+
+	double Dist, HalfDiag;
+	ChunkBounds(Chunk, Planet, Dist, HalfDiag);
+	const double DeepLimit = Planet.InnerRadius() - SurfaceDepth;
+	if (Dist - HalfDiag > Planet.OuterRadius() || Dist + HalfDiag < DeepLimit) return false;
+
+	const FIntVector Origin = Chunk.Coord * ChunkSize;
+	const FVector NoiseOffset = SeedOffset(Seed);
+	bool bChanged = false;
+
+	for (int32 Z = 0; Z < ChunkSize; Z++)
+		for (int32 Y = 0; Y < ChunkSize; Y++)
+			for (int32 X = 0; X < ChunkSize; X++)
+			{
+				const int32 I = Index(X, Y, Z);
+				if (Chunk.Blocks[I] == BlockIds::Air || Chunk.EditedBlocks.Contains(static_cast<uint16>(I))) continue;
+
+				// Seule la coquille de surface peut changer : on évite le bruit ailleurs.
+				const FVector Rel = RelativePos(Origin, X, Y, Z, Planet);
+				const double R = Rel.Size();
+				if (R < DeepLimit || R > Planet.OuterRadius()) continue;
+
+				const uint16 Id = NaturalBlock(Rel, Seed, NoiseOffset, Blocks, Planet, Biomes);
+				if (Id != BlockIds::Air && Id != Chunk.Blocks[I])
+				{
+					Chunk.Blocks[I] = Id;
+					bChanged = true;
+				}
+			}
+
+	return bChanged;
 }
