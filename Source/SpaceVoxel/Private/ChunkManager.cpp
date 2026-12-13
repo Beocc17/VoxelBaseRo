@@ -47,11 +47,22 @@ void AChunkManager::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLif
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AChunkManager, WorldSeed);
 	DOREPLIFETIME(AChunkManager, ClimateState);
+	DOREPLIFETIME_CONDITION(AChunkManager, Desc, COND_InitialOnly);
+	DOREPLIFETIME_CONDITION(AChunkManager, PlanetIndex, COND_InitialOnly);
 }
 
 void AChunkManager::BeginPlay()
 {
 	Super::BeginPlay();
+
+	if (PlanetIndex != INDEX_NONE)
+	{
+		Seed = Desc.Seed;
+		PlanetRadius = Desc.Radius;
+		PlanetAmplitude = Desc.Amplitude;
+		TemperatureBase = Desc.Temperature;
+		HumidityBase = Desc.Humidity;
+	}
 
 	Finished = MakeShared<TQueue<TSharedPtr<FChunkData>, EQueueMode::Mpsc>>();
 
@@ -207,7 +218,7 @@ void AChunkManager::UpdateFocus()
 			const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
 			if (!Pawn) continue;
 
-			const FVector P = Pawn->GetActorLocation();
+			const FVector P = Pawn->GetActorLocation() - GetActorLocation();
 			NewCenters.Add(FIntVector(
 				FMath::FloorToInt(P.X / ChunkWorld),
 				FMath::FloorToInt(P.Y / ChunkWorld),
@@ -700,8 +711,7 @@ FString AChunkManager::GetBiomeNameAt(FVector WorldLocation) const
 {
 	if (!bWorldStarted || !Biomes.IsValid()) return TEXT("?");
 
-	// Centimètres -> blocs, puis direction depuis le centre de la planète.
-	const FVector Rel = WorldLocation / VoxelConstants::BlockSize - Planet.Center;
+	const FVector Rel = WorldToBlocks(WorldLocation) - Planet.Center;
 	double Temp, Hum;
 	VoxelClimate::Sample(Rel.GetSafeNormal(), Planet, Seed, Temp, Hum);
 	return Biomes->Select(Temp, Hum).DisplayName;
@@ -709,7 +719,7 @@ FString AChunkManager::GetBiomeNameAt(FVector WorldLocation) const
 
 void AChunkManager::GetClimateAt(FVector WorldLocation, float& Temperature, float& Humidity) const
 {
-	const FVector Rel = WorldLocation / VoxelConstants::BlockSize - Planet.Center;
+	const FVector Rel = WorldToBlocks(WorldLocation) - Planet.Center;
 	double Temp = 0.0, Hum = 0.0;
 	VoxelClimate::Sample(Rel.GetSafeNormal(), Planet, Seed, Temp, Hum);
 	Temperature = static_cast<float>(Temp);

@@ -9,6 +9,7 @@
 #include "PlanetParams.h"
 #include "WorldSave.h"
 #include "VoxelBiomes.h"
+#include "StarSystemManager.h"
 #include "ChunkManager.generated.h"
 
 class UProceduralMeshComponent;
@@ -127,6 +128,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Voxel|Climate") float ClimateStep = 0.02f;
 	UPROPERTY(EditAnywhere, Category = "Voxel|Perf") int32 MaxRefreshPerFrame = 1;
 
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Voxel") FPlanetDesc Desc;
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Voxel") int32 PlanetIndex = INDEX_NONE;
+	bool IsWorldReady() const { return bWorldStarted; }
+
 	// Atlas de textures, utilisé aussi par le HUD pour dessiner les icônes.
 	UTexture2D* GetAtlasTexture() const { return AtlasTexture; }
 
@@ -139,6 +144,16 @@ public:
 
 	const FBlockRegistry& GetRegistry() const { return Registry; }
 	const FPlanetParams& GetPlanet() const { return Planet; }
+
+	// Position monde (cm) <-> position en blocs par rapport à CETTE planète.
+	FVector WorldToBlocks(const FVector& World) const
+	{
+		return (World - GetActorLocation()) / VoxelConstants::BlockSize;
+	}
+	FVector BlocksToWorld(const FVector& Blocks) const
+	{
+		return GetActorLocation() + Blocks * VoxelConstants::BlockSize;
+	}
 
 	// Vrai si ce chunk contient (ou peut contenir) une partie de la planète. Sinon c'est du vide.
 	bool ChunkTouchesPlanet(const FIntVector& Coord) const;
