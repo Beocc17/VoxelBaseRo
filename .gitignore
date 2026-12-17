@@ -13,3 +13,5 @@ CONTEXTE_IA.md
 *.suo
 *.xcodeproj
 *.xcworkspace
+package
+Build
