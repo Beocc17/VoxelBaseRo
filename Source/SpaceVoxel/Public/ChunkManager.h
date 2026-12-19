@@ -62,6 +62,9 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Voxel|Planet")
 	double PlanetNoiseScale = 0.02;
 
+	UPROPERTY(EditAnywhere, Category = "Voxel|Planet")
+	int32 PlanetOctaves = 1;
+
 	// --- Climat de la planète. Doit être identique chez l'hôte et les clients (il vient du niveau). ---
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Voxel|Climate") double TemperatureBase = 0.8;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Voxel|Climate") double TemperatureLatitude = 0.6;

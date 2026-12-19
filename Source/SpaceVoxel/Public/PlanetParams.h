@@ -8,7 +8,12 @@ struct FPlanetParams
 	FVector Center = FVector::ZeroVector;
 	double Radius = 128.0;       // rayon moyen de la surface
 	double Amplitude = 10.0;     // hauteur maximale des reliefs, au-dessus et au-dessous du rayon
-	double NoiseScale = 0.02;    // fréquence du relief (plus grand = plus de collines)
+	
+	// Relief : plusieurs couches superposées (fBm).
+	double NoiseScale = 0.02;    // fréquence de la 1re couche, en cycles PAR BLOC (0.02 = collines de ~50 blocs)
+	int32 Octaves = 1;           // nombre de couches (1 = comme avant)
+	double Lacunarity = 2.0;     // chaque couche est 2x plus fine...
+	double Gain = 0.5;           // ...et 2x moins haute
 
 	// --- Climat (valeurs de 0 = froid / sec à 1 = chaud / humide) ---
 	double TempBase = 0.8;          // température à l'équateur

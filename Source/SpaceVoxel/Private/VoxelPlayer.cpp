@@ -90,7 +90,7 @@ AVoxelPlayer::AVoxelPlayer()
 	SkyDome->SetupAttachment(Root);
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereMesh(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
 	if (SphereMesh.Succeeded()) SkyDome->SetStaticMesh(SphereMesh.Object);
-	SkyDome->SetRelativeScale3D(FVector(50000.0));   // rayon de 25 km : au-delà des planètes
+	SkyDome->SetRelativeScale3D(FVector(2000000.0));   // rayon de 25 km : au-delà des planètes
 	SkyDome->SetUsingAbsoluteRotation(true);
 	SkyDome->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	SkyDome->SetCastShadow(false);

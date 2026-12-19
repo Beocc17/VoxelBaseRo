@@ -23,6 +23,9 @@ struct FPlanetDesc
 	UPROPERTY(BlueprintReadOnly, Category = "System") int32 Amplitude = 10;    // en blocs
 	UPROPERTY(BlueprintReadOnly, Category = "System") float Temperature = 0.8f;
 	UPROPERTY(BlueprintReadOnly, Category = "System") float Humidity = 0.5f;
+	UPROPERTY(BlueprintReadOnly, Category = "System") float NoiseScale = 0.02f;
+	UPROPERTY(BlueprintReadOnly, Category = "System") int32 Octaves = 1;
+	UPROPERTY(BlueprintReadOnly, Category = "System") float ClimateScale = 0.015f;
 	UPROPERTY(BlueprintReadOnly, Category = "System") FLinearColor Color = FLinearColor::Green;   // vue de loin
 };
 

@@ -27,6 +27,9 @@ namespace
 		FVector2D Amplitude = FVector2D(10, 10);
 		FVector2D Temperature = FVector2D(0.8, 0.8);
 		FVector2D Humidity = FVector2D(0.5, 0.5);
+		double NoiseScale = 0.02;
+		int32 Octaves = 1;
+		double ClimateScale = 0.015;
 		FLinearColor Color = FLinearColor::Green;
 	};
 
@@ -77,6 +80,10 @@ namespace
 				Range(TEXT("amplitude"), T.Amplitude);
 				Range(TEXT("temperature"), T.Temperature);
 				Range(TEXT("humidity"), T.Humidity);
+				double Number = 0.0;
+				if (Obj->TryGetNumberField(TEXT("noise_scale"), Number)) T.NoiseScale = Number;
+				if (Obj->TryGetNumberField(TEXT("octaves"), Number)) T.Octaves = FMath::Clamp(static_cast<int32>(Number), 1, 8);
+				if (Obj->TryGetNumberField(TEXT("climate_scale"), Number)) T.ClimateScale = Number;
 
 				const TArray<TSharedPtr<FJsonValue>>* Col = nullptr;
 				if (Obj->TryGetArrayField(TEXT("color"), Col) && Col->Num() >= 3)
@@ -166,6 +173,9 @@ void AStarSystemManager::Generate()
 		P.Amplitude = FMath::RoundToInt(Pick(T.Amplitude));
 		P.Temperature = Pick(T.Temperature);
 		P.Humidity = Pick(T.Humidity);
+		P.NoiseScale = T.NoiseScale;
+		P.Octaves = T.Octaves;
+		P.ClimateScale = T.ClimateScale;
 		P.Color = T.Color;
 		Planets.Add(P);
 		CreateFarSphere(P);

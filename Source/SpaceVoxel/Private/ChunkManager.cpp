@@ -62,6 +62,9 @@ void AChunkManager::BeginPlay()
 		PlanetAmplitude = Desc.Amplitude;
 		TemperatureBase = Desc.Temperature;
 		HumidityBase = Desc.Humidity;
+		PlanetNoiseScale = Desc.NoiseScale;
+		PlanetOctaves = Desc.Octaves;
+		ClimateScale = Desc.ClimateScale;
 	}
 
 	Finished = MakeShared<TQueue<TSharedPtr<FChunkData>, EQueueMode::Mpsc>>();
@@ -120,6 +123,7 @@ void AChunkManager::BeginPlay()
 	Planet.Radius = PlanetRadius;
 	Planet.Amplitude = PlanetAmplitude;
 	Planet.NoiseScale = PlanetNoiseScale;
+	Planet.Octaves = FMath::Clamp(PlanetOctaves, 1, 8);
 
 	Planet.TempBase = TemperatureBase;
 	Planet.TempLatitude = TemperatureLatitude;

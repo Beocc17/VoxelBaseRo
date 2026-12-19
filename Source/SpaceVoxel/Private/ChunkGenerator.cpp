@@ -22,6 +22,24 @@ namespace
 			Origin.Z + Z + 0.5 - Planet.Center.Z);
 	}
 
+	// Relief entre -1 et 1, ne dépend que de la DIRECTION : c'est ce qui garantit une surface continue.
+	double SurfaceNoise(const FVector& Dir, const FVector& NoiseOffset, const FPlanetParams& Planet)
+	{
+		const FVector OnSurface = Dir * Planet.Radius;   // point sur la sphère moyenne, en blocs
+		double Sum = 0.0, Norm = 0.0, Amp = 1.0, Freq = Planet.NoiseScale;
+
+		for (int32 O = 0; O < Planet.Octaves; O++)
+		{
+			// Un petit décalage par couche, pour qu'elles ne soient pas identiques.
+			const FVector Shift(O * 17.3, O * 31.7, O * 5.9);
+			Sum += Amp * FMath::PerlinNoise3D(OnSurface * Freq + NoiseOffset + Shift);
+			Norm += Amp;
+			Amp *= Planet.Gain;
+			Freq *= Planet.Lacunarity;
+		}
+		return FMath::Clamp(Sum / Norm, -1.0, 1.0);
+	}
+	
 	// LA règle du terrain, partagée par la génération et la terraformation.
 	uint16 NaturalBlock(const FVector& Rel, int32 Seed, const FVector& NoiseOffset,
 		const FTerrainBlocks& Blocks, const FPlanetParams& Planet, const FVoxelBiomeTable& Biomes)
@@ -31,8 +49,7 @@ namespace
 		if (R < FMath::Max(Planet.InnerRadius() - SurfaceDepth, 1e-3)) return Blocks.Stone;
 
 		const FVector Dir = Rel / R;
-		const double N = FMath::Clamp<double>(
-			FMath::PerlinNoise3D(Dir * (Planet.Radius * Planet.NoiseScale) + NoiseOffset), -1.0, 1.0);
+		const double N = SurfaceNoise(Dir, NoiseOffset, Planet);
 		const double Depth = Planet.Radius + N * Planet.Amplitude - R;   // > 0 : sous la surface
 
 		if (Depth < 0.0) return BlockIds::Air;

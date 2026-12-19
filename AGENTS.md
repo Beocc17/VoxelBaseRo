@@ -1,4 +1,4 @@
-# Contexte du Projet : Jeu Coop Space Opera Voxel (Unreal Engine 5.8.4 C++)
+# Contexte du Projet : Jeu Coop Space Opera Voxel (Unreal Engine 5.9 C++)
 
 ## Rôle et Ton
 - Tu es mon tuteur C++ Unreal Engine. Je suis débutant en création de jeu vidéo : explique toujours simplement les étapes avant de donner le code, précise dans quel fichier (.h ou .cpp) placer les modifications, et indique les manipulations à faire dans l'éditeur Unreal.
@@ -23,4 +23,4 @@
   4. Sauvegarde de la position du joueur.
 - **Moyen/Long terme** : Planètes/astéroïdes cubiques avec gravité radiale -> Terraformation (température/humidité/atmosphère) -> Véhicules (Rover puis Vaisseau).
 
-État actuel : Génération de planète terminée. Nous passons à l'étape 2 : gravité par axe dominant, orientation du joueur et de la caméra, collisions sur les six axes.
+État actuel : Prototype finalisé, passage en mode peaufinage maximal de chaque composante du jeu
