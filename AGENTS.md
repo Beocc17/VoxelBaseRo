@@ -24,3 +24,6 @@
 - **Moyen/Long terme** : Planètes/astéroïdes cubiques avec gravité radiale -> Terraformation (température/humidité/atmosphère) -> Véhicules (Rover puis Vaisseau).
 
 État actuel : Prototype finalisé, passage en mode peaufinage maximal de chaque composante du jeu
+
+Composante actuelle : Génération
+« Étape 2b terminée : chunks uniformes (FChunkData::IsUniform, MakeUniform, Materialize, TryCompact). Les chunks enfouis et aériens n'allouent plus de tableau de blocs. Prochaine : Étape 3 (types de corps : Rocheuse, Lune, GéanteGazeuse, Astéroïde). »

@@ -53,12 +53,28 @@ namespace
 
 		return Nb != nullptr && Reg.Get(Nb->Get(X, Y, Z)).bOpaque;
 	}
+
+	// Vrai si ce chunk est uniforme et opaque ET entouré de six chunks uniformes opaques :
+	// aucune face n'est visible, inutile de parcourir ses 32 768 cases.
+	bool IsFullyHidden(const FChunkData& C, const FChunkNeighbors& N, const FBlockRegistry& Reg)
+	{
+		if (!C.IsUniform() || !Reg.Get(C.UniformId).bOpaque) return false;
+		for (const FChunkData* Nb : N.Data)
+		{
+			if (!Nb || !Nb->IsUniform() || !Reg.Get(Nb->UniformId).bOpaque) return false;
+		}
+		return true;
+	}
 }
 
 void ChunkMesher::Build(const FChunkData& Chunk, const FChunkNeighbors& Neighbors,
 	const FBlockRegistry& Registry, FChunkMeshData& Out)
 {
 	using namespace VoxelConstants;
+
+	// Chunks sans aucune face à dessiner : on évite tout le parcours.
+	if (Chunk.IsUniform() && Chunk.UniformId == BlockIds::Air) return;
+	if (IsFullyHidden(Chunk, Neighbors, Registry)) return;
 
 	// Petite marge à l'intérieur de chaque case : évite que le pixel voisin de l'atlas
 	// "déborde" sur les bords à cause des arrondis de flottants.

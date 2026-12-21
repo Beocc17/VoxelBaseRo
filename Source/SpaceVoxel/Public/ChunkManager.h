@@ -142,10 +142,10 @@ public:
 
 	bool IsSolid(int32 X, int32 Y, int32 Z) const
 	{
-		return Registry.Get(GetBlock(X, Y, Z)).bSolid;
+		return Registry->Get(GetBlock(X, Y, Z)).bSolid;
 	}
 
-	const FBlockRegistry& GetRegistry() const { return Registry; }
+	const FBlockRegistry& GetRegistry() const { return *Registry; }
 	const FPlanetParams& GetPlanet() const { return Planet; }
 
 	// Position monde (cm) <-> position en blocs par rapport à CETTE planète.
@@ -267,7 +267,7 @@ private:
 	// Table des biomes, figée après le chargement et partagée en lecture seule avec les threads.
 	TSharedPtr<const FVoxelBiomeTable> Biomes;
 
-	FBlockRegistry Registry;
+	FBlockRegistry* Registry = nullptr;   // appartient au sous-système de données, partagé entre planètes
 	FTerrainBlocks TerrainBlocks;
 	FPlanetParams Planet;
 	FWorldSave Save;

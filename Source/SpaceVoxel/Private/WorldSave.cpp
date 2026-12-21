@@ -128,8 +128,9 @@ bool FWorldSave::SaveChunk(const FChunkData& Chunk, const FBlockRegistry& Regist
 	TArray<uint32> RunCounts;
 	TMap<uint16, uint16> Cache;   // numéro du registre -> numéro du monde (évite 32 768 recherches)
 
-	for (const uint16 Runtime : Chunk.Blocks)
+	for (int32 I = 0; I < VoxelConstants::ChunkVolume; I++)
 	{
+		const uint16 Runtime = Chunk.GetAtIndex(I);
 		uint16 World;
 		if (const uint16* Cached = Cache.Find(Runtime))
 		{
@@ -201,6 +202,7 @@ TSharedPtr<FChunkData> FWorldSave::LoadChunkFile(
 	}
 
 	TSharedPtr<FChunkData> Chunk = MakeShared<FChunkData>(Coord);
+	Chunk->Materialize();
 	int64 Pos = 0;
 	for (int32 r = 0; r < Runs; r++)
 	{

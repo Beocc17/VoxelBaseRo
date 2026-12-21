@@ -1,7 +1,7 @@
 #include "ChunkManager.h"
 #include "ChunkMesher.h"
 #include "ChunkNetCodec.h"
-#include "VoxelTextureAtlas.h"
+#include "VoxelDataSubsystem.h"
 #include "VoxelClimate.h"
 #include "ProceduralMeshComponent.h"
 #include "Async/Async.h"
@@ -60,28 +60,32 @@ void AChunkManager::BeginPlay()
 		Seed = Desc.Seed;
 		PlanetRadius = Desc.Radius;
 		PlanetAmplitude = Desc.Amplitude;
-		TemperatureBase = Desc.Temperature;
-		HumidityBase = Desc.Humidity;
 		PlanetNoiseScale = Desc.NoiseScale;
 		PlanetOctaves = Desc.Octaves;
 		ClimateScale = Desc.ClimateScale;
+		TemperatureBase = Desc.Temperature;
+		HumidityBase = Desc.Humidity;
 	}
 
 	Finished = MakeShared<TQueue<TSharedPtr<FChunkData>, EQueueMode::Mpsc>>();
 
-	// Blocs depuis Content/Data/Blocks/*.json (hôte ET clients : mêmes fichiers requis).
-	const FString BlocksDir = FPaths::ProjectContentDir() / TEXT("Data/Blocks");
-	if (Registry.LoadFromDirectory(BlocksDir) == 0)
+	// Blocs, biomes et atlas : chargés une seule fois par le sous-système.
+	UVoxelDataSubsystem* Data = UVoxelDataSubsystem::Get(this);
+	if (!Data)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("Aucun bloc trouvé dans %s : blocs par défaut utilisés."), *BlocksDir);
-		Registry.RegisterDefaults();
+		UE_LOG(LogTemp, Error, TEXT("VoxelDataSubsystem introuvable : le monde ne peut pas démarrer."));
+		return;
 	}
+	Registry = &Data->GetRegistry();
+	TerrainBlocks = Data->GetTerrainBlocks();
+	Biomes = Data->GetBiomes();
+	AtlasTexture = Data->GetAtlasTexture();
 
 	// SEUL le serveur (ou le jeu solo) ouvre le monde sauvegardé et décide de la seed.
 	if (GetNetMode() != NM_Client)
 	{
 		const FString SaveDir = FPaths::ProjectSavedDir() / TEXT("Worlds") / WorldName;
-		const int32 DiskSeed = Save.Open(SaveDir, Registry, Seed);
+		const int32 DiskSeed = Save.Open(SaveDir, *Registry, Seed);
 		if (DiskSeed != Seed)
 		{
 			UE_LOG(LogTemp, Warning, TEXT("Seed du monde sauvegardé (%d) utilisée à la place de %d."), DiskSeed, Seed);
@@ -91,32 +95,12 @@ void AChunkManager::BeginPlay()
 		LoadClimate();
 	}
 
-	// Atlas de textures : APRÈS le registre et la sauvegarde (qui peut y ajouter des blocs "manquants").
-	AtlasTexture = FVoxelTextureAtlas::Build(FPaths::ProjectContentDir() / TEXT("Data/Textures"), Registry);
+	// Chaque planète garde SON instance de matériau, mais avec l'atlas commun.
 	if (ChunkMaterial && AtlasTexture)
 	{
 		ChunkMaterialInstance = UMaterialInstanceDynamic::Create(ChunkMaterial, this);
 		ChunkMaterialInstance->SetTextureParameterValue(TEXT("Atlas"), AtlasTexture);
 	}
-
-	TerrainBlocks.Stone = Registry.FindId(FName(TEXT("base:stone")));
-	TerrainBlocks.Dirt = Registry.FindId(FName(TEXT("base:dirt")));
-	TerrainBlocks.Grass = Registry.FindId(FName(TEXT("base:grass")));
-	if (TerrainBlocks.Stone == FBlockRegistry::InvalidId || TerrainBlocks.Dirt == FBlockRegistry::InvalidId
-		|| TerrainBlocks.Grass == FBlockRegistry::InvalidId)
-	{
-		UE_LOG(LogTemp, Error, TEXT("base:stone, base:dirt ou base:grass manquant : le terrain sera incorrect."));
-	}
-
-	// Biomes : lus depuis Content/Data/Biomes/*.json, puis figés (la table ne change plus).
-	TSharedRef<FVoxelBiomeTable> BiomeTable = MakeShared<FVoxelBiomeTable>();
-	if (BiomeTable->LoadFromDirectory(FPaths::ProjectContentDir() / TEXT("Data/Biomes")) == 0)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("Aucun biome trouvé : biome par défaut utilisé."));
-		BiomeTable->RegisterDefaults();
-	}
-	BiomeTable->ResolveBlocks(Registry, TerrainBlocks.Grass, TerrainBlocks.Dirt);
-	Biomes = BiomeTable;
 
 	// Forme de la planète : centrée sur l'origine du monde.
 	Planet.Center = FVector::ZeroVector;
@@ -280,7 +264,7 @@ void AChunkManager::UpdateFocus()
 		// Le serveur, lui, l'écrit sur disque d'abord.
 		if (Pair.Value->bModified && GetNetMode() != NM_Client)
 		{
-			if (!Save.SaveChunk(*Pair.Value, Registry)) continue;
+			if (!Save.SaveChunk(*Pair.Value, *Registry)) continue;
 			Pair.Value->bModified = false;
 		}
 		ToRemove.Add(Pair.Key);
@@ -403,7 +387,7 @@ void AChunkManager::RebuildChunk(const FIntVector& Coord)
 	}
 
 	FChunkMeshData Mesh;
-	ChunkMesher::Build(**Found, Neighbors, Registry, Mesh);
+	ChunkMesher::Build(**Found, Neighbors, *Registry, Mesh);
 
 	TObjectPtr<UProceduralMeshComponent>* Existing = ChunkMeshes.Find(Coord);
 	UProceduralMeshComponent* Comp = Existing ? Existing->Get() : nullptr;
@@ -522,7 +506,7 @@ bool AChunkManager::SetBlock(int32 X, int32 Y, int32 Z, uint16 Id)
 
 bool AChunkManager::CanApplyEdit(int32 X, int32 Y, int32 Z, FName BlockName) const
 {
-	const uint16 Id = Registry.FindId(BlockName);
+	const uint16 Id = Registry->FindId(BlockName);
 	if (Id == FBlockRegistry::InvalidId) return false;
 
 	const uint16 Current = GetBlock(X, Y, Z);
@@ -534,7 +518,7 @@ void AChunkManager::MulticastBlockEdit_Implementation(int32 X, int32 Y, int32 Z,
 {
 	if (!bWorldStarted) return;
 
-	const uint16 Id = Registry.FindId(BlockName);
+	const uint16 Id = Registry->FindId(BlockName);
 	if (Id == FBlockRegistry::InvalidId)
 	{
 		UE_LOG(LogTemp, Warning,
@@ -613,7 +597,7 @@ void AChunkManager::SaveModifiedChunks()
 		FChunkData& Chunk = *Pair.Value;
 		if (!Chunk.bModified) continue;
 
-		if (Save.SaveChunk(Chunk, Registry))
+		if (Save.SaveChunk(Chunk, *Registry))
 		{
 			Chunk.bModified = false;
 			Saved++;
@@ -670,7 +654,7 @@ bool AChunkManager::BuildChunkSyncPayload(const FIntVector& Coord, TArray<uint8>
 
 	if (!Chunk.IsValid()) return false;   // identique à la seed : rien à envoyer
 
-	ChunkNetCodec::Encode(*Chunk, Registry, OutBytes);
+	ChunkNetCodec::Encode(*Chunk, *Registry, OutBytes);
 	return true;
 }
 
@@ -678,7 +662,7 @@ void AChunkManager::ApplyChunkSync(const FIntVector& Coord, const TArray<uint8>&
 {
 	if (!Chunks.Contains(Coord)) return;
 
-	TSharedPtr<FChunkData> NewChunk = ChunkNetCodec::Decode(Bytes, Coord, Registry);
+	TSharedPtr<FChunkData> NewChunk = ChunkNetCodec::Decode(Bytes, Coord, *Registry);
 	if (!NewChunk.IsValid()) return;
 
 	RefreshChunk(*NewChunk);

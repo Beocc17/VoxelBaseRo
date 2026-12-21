@@ -85,13 +85,21 @@ void ChunkGenerator::Generate(FChunkData& Chunk, int32 Seed, const FTerrainBlock
 	double Dist, HalfDiag;
 	ChunkBounds(Chunk, Planet, Dist, HalfDiag);
 
-	if (Dist - HalfDiag > Planet.OuterRadius()) return;   // vide : déjà rempli d'air
-
-	if (Dist + HalfDiag < Planet.InnerRadius() - SurfaceDepth)   // enfoui : pierre partout
+	// Vide : uniforme, air.
+	if (Dist - HalfDiag > Planet.OuterRadius())
 	{
-		for (uint16& B : Chunk.Blocks) B = Blocks.Stone;
+		Chunk.MakeUniform(BlockIds::Air);
 		return;
 	}
+
+	// Enfoui : uniforme, pierre. C'est ici que la mémoire est économisée.
+	if (Dist + HalfDiag < Planet.InnerRadius() - SurfaceDepth)
+	{
+		Chunk.MakeUniform(Blocks.Stone);
+		return;
+	}
+
+	Chunk.Materialize();
 
 	const FIntVector Origin = Chunk.Coord * ChunkSize;
 	const FVector NoiseOffset = SeedOffset(Seed);
@@ -103,6 +111,9 @@ void ChunkGenerator::Generate(FChunkData& Chunk, int32 Seed, const FTerrainBlock
 				Chunk.Blocks[Index(X, Y, Z)] = NaturalBlock(
 					RelativePos(Origin, X, Y, Z, Planet), Seed, NoiseOffset, Blocks, Planet, Biomes);
 			}
+
+	// Chunk de bordure qui se révèle tout air ou toute pierre : on libère le tableau.
+	Chunk.TryCompact();
 }
 
 bool ChunkGenerator::RefreshSurface(FChunkData& Chunk, int32 Seed, const FTerrainBlocks& Blocks,
@@ -121,7 +132,7 @@ bool ChunkGenerator::RefreshSurface(FChunkData& Chunk, int32 Seed, const FTerrai
 		Generate(Reference, Seed, Blocks, Original, Biomes);
 		for (int32 I = 0; I < ChunkVolume; I++)
 		{
-			if (Chunk.Blocks[I] != Reference.Blocks[I]) Chunk.EditedBlocks.Add(static_cast<uint16>(I));
+			if (Chunk.GetAtIndex(I) != Reference.GetAtIndex(I)) Chunk.EditedBlocks.Add(static_cast<uint16>(I));
 		}
 		Chunk.bNeedsEditRebuild = false;
 	}
@@ -135,6 +146,9 @@ bool ChunkGenerator::RefreshSurface(FChunkData& Chunk, int32 Seed, const FTerrai
 	const double DeepLimit = Planet.InnerRadius() - SurfaceDepth;
 	if (Dist - HalfDiag > Planet.OuterRadius() || Dist + HalfDiag < DeepLimit) return false;
 
+	// Chunk d'air pur : aucun bloc de surface à transformer.
+	if (Chunk.IsUniform() && Chunk.UniformId == BlockIds::Air) return false;
+
 	const FIntVector Origin = Chunk.Coord * ChunkSize;
 	const FVector NoiseOffset = SeedOffset(Seed);
 	bool bChanged = false;
@@ -144,7 +158,8 @@ bool ChunkGenerator::RefreshSurface(FChunkData& Chunk, int32 Seed, const FTerrai
 			for (int32 X = 0; X < ChunkSize; X++)
 			{
 				const int32 I = Index(X, Y, Z);
-				if (Chunk.Blocks[I] == BlockIds::Air || Chunk.EditedBlocks.Contains(static_cast<uint16>(I))) continue;
+				const uint16 Current = Chunk.GetAtIndex(I);
+				if (Current == BlockIds::Air || Chunk.EditedBlocks.Contains(static_cast<uint16>(I))) continue;
 
 				// Seule la coquille de surface peut changer : on évite le bruit ailleurs.
 				const FVector Rel = RelativePos(Origin, X, Y, Z, Planet);
@@ -152,8 +167,9 @@ bool ChunkGenerator::RefreshSurface(FChunkData& Chunk, int32 Seed, const FTerrai
 				if (R < DeepLimit || R > Planet.OuterRadius()) continue;
 
 				const uint16 Id = NaturalBlock(Rel, Seed, NoiseOffset, Blocks, Planet, Biomes);
-				if (Id != BlockIds::Air && Id != Chunk.Blocks[I])
+				if (Id != BlockIds::Air && Id != Current)
 				{
+					Chunk.Materialize();   // un chunk uniforme qui change devient un chunk plein
 					Chunk.Blocks[I] = Id;
 					bChanged = true;
 				}

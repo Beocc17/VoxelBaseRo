@@ -17,8 +17,9 @@ void ChunkNetCodec::Encode(const FChunkData& Chunk, const FBlockRegistry& Regist
 	TArray<uint16> RunIds;
 	TArray<uint32> RunCounts;
 
-	for (const uint16 Runtime : Chunk.Blocks)
+	for (int32 I = 0; I < VoxelConstants::ChunkVolume; I++)
 	{
+		const uint16 Runtime = Chunk.GetAtIndex(I);
 		uint16 Local;
 		if (const uint16* Found = RuntimeToLocal.Find(Runtime))
 		{
@@ -101,6 +102,7 @@ TSharedPtr<FChunkData> ChunkNetCodec::Decode(
 	if (Reader.IsError() || Runs < 0 || Runs > VoxelConstants::ChunkVolume) return nullptr;
 
 	TSharedPtr<FChunkData> Chunk = MakeShared<FChunkData>(Coord);
+	Chunk->Materialize();
 	int64 Pos = 0;
 	for (int32 r = 0; r < Runs; r++)
 	{
