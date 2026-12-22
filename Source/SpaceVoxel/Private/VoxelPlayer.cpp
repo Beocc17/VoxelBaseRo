@@ -12,6 +12,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/Guid.h"
+#include "Kismet/GameplayStatics.h"
 
 namespace
 {
@@ -171,8 +172,28 @@ void AVoxelPlayer::TeleportToPlanet(AChunkManager* Planet)
 
 void AVoxelPlayer::Aller(int32 Numero)
 {
-	if (AChunkManager* Planet = FindPlanet(Numero - 1)) TeleportToPlanet(Planet);
-	else if (GEngine) GEngine->AddOnScreenDebugMessage(-1, 3.f, FColor::Red, TEXT("Planète inconnue."));
+	if (Numero < 1) return;
+
+	if (AChunkManager* Planet = FindPlanet(Numero - 1))
+	{
+		TeleportToPlanet(Planet);
+		return;
+	}
+
+	// Corps pas encore créé (astéroïde de ceinture) : l'hôte le crée, puis Tick fait le voyage.
+	PendingTravel = Numero;
+	PendingTravelTime = 0.f;
+	ServerWakeBody(Numero - 1);
+	if (GEngine) GEngine->AddOnScreenDebugMessage(-1, 3.f, FColor::Yellow, TEXT("Voyage en préparation..."));
+}
+
+void AVoxelPlayer::ServerWakeBody_Implementation(int32 Index)
+{
+	if (AStarSystemManager* System = Cast<AStarSystemManager>(
+		UGameplayStatics::GetActorOfClass(this, AStarSystemManager::StaticClass())))
+	{
+		System->WakeBody(Index);
+	}
 }
 
 void AVoxelPlayer::Climat(const FString& Temperature, const FString& Humidite)
@@ -237,6 +258,12 @@ void AVoxelPlayer::Tick(float DeltaSeconds)
 		AChunkManager* Saved = bHasSavedPlace ? FindPlanet(SavedPlanet) : nullptr;
 		if (bHasSavedPlace && !Saved)
 		{
+			// Sauvegardé sur un astéroïde de ceinture : l'hôte doit d'abord le créer.
+			if (!bWakeSent)
+			{
+				bWakeSent = true;
+				ServerWakeBody(SavedPlanet);
+			}
 			RestoreWait += DeltaSeconds;
 			if (RestoreWait < 5.f) return;   // la planète n'est pas encore arrivée du réseau
 		}
@@ -246,6 +273,25 @@ void AVoxelPlayer::Tick(float DeltaSeconds)
 		{
 			SetActorLocation(Saved->BlocksToWorld(SavedBlocks));
 			VisualUp = (SavedBlocks - Saved->GetPlanet().Center).GetSafeNormal();
+		}
+	}
+
+	// Voyage vers un corps de ceinture : on attend que l'hôte l'ait créé.
+	if (PendingTravel > 0)
+	{
+		if (AChunkManager* Target = FindPlanet(PendingTravel - 1))
+		{
+			PendingTravel = 0;
+			TeleportToPlanet(Target);
+		}
+		else
+		{
+			PendingTravelTime += DeltaSeconds;
+			if (PendingTravelTime > 8.f)
+			{
+				PendingTravel = 0;
+				if (GEngine) GEngine->AddOnScreenDebugMessage(-1, 3.f, FColor::Red, TEXT("Planète inconnue (ou sans sol)."));
+			}
 		}
 	}
 

@@ -112,6 +112,10 @@ public:
 	UFUNCTION(Client, Reliable)
 	void ClientReceiveChunkPart(AChunkManager* Planet, FIntVector Coord, bool bLast, const TArray<uint8>& Data);
 
+	// Demande à l'hôte de créer un corps de ceinture (voyage, ou retour d'un joueur sauvegardé sur un astéroïde).
+	UFUNCTION(Server, Reliable)
+	void ServerWakeBody(int32 Index);
+
 private:
 	struct FChunkRequest
 	{
@@ -130,6 +134,9 @@ private:
 	float SaveTimer = 0.f;
 
 	bool bHelloSent = false;       // client : identité envoyée
+	int32 PendingTravel = 0;       // numéro de planète demandé par Aller, en attente de création
+	float PendingTravelTime = 0.f;
+	bool bWakeSent = false;        // restauration : demande de création déjà envoyée
 	bool bRestoreReceived = false;
 	bool bHasSavedPlace = false;
 	int32 SavedPlanet = 0;

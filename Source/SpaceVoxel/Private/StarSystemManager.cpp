@@ -10,12 +10,15 @@
 #include "ChunkManager.h"
 #include "VoxelConstants.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/DirectionalLight.h"
+#include "Engine/World.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/GameStateBase.h"
-#include "Engine/DirectionalLight.h"
+#include "GameFramework/Pawn.h"
 #include "Kismet/GameplayStatics.h"
 
 namespace
@@ -209,6 +212,10 @@ void AStarSystemManager::Generate()
 	FarSpheres.Reset();
 	Planets.Reset();
 
+	Belt.Reset();
+	BeltHidden.Reset();
+	if (BeltInstances) BeltInstances->ClearInstances();
+
 	// Remplit un corps à partir de son type. L'ORDRE des tirages est fixe (un par ligne) : déterminisme.
 	auto MakeDesc = [](FRandomStream& Random, const FPlanetType& T) -> FPlanetDesc
 		{
@@ -317,6 +324,66 @@ void AStarSystemManager::Generate()
 			AddBody(A);
 		}
 	}
+
+	// --- 4. Ceintures d'astéroïdes : générateur à part ---
+	const int32 PerBelt = FMath::Clamp(AsteroidsPerBelt, 0, 5000);
+	if (AsteroidTypes.Num() > 0 && MaxBelts > 0 && PerBelt > 0)
+	{
+		FRandomStream BeltRandom(ActiveSeed + 303);
+
+		// Anneaux possibles : un par orbite (à mi-chemin avant la suivante), tirés sans répétition.
+		TArray<int32> Rings;
+		for (int32 r = 0; r < Count; r++) Rings.Add(r);
+		for (int32 r = Rings.Num() - 1; r > 0; r--) Rings.Swap(r, BeltRandom.RandRange(0, r));
+		const int32 BeltCount = FMath::Min(Rings.Num(), BeltRandom.RandRange(1, MaxBelts));
+
+		TArray<FTransform> Transforms;
+		for (int32 b = 0; b < BeltCount; b++)
+		{
+			const double Orbit = FirstOrbit + (Rings[b] + 0.5) * OrbitSpacing;
+			const int32 First = Belt.Num();
+
+			for (int32 k = 0; k < PerBelt; k++)
+			{
+				// Un tirage par ligne : l'ordre reste le même sur tous les compilateurs.
+				const FPlanetType& T = *AsteroidTypes[BeltRandom.RandRange(0, AsteroidTypes.Num() - 1)];
+				const double Angle = BeltRandom.FRandRange(0.0f, 2.0f * PI);
+				const double Offset = BeltRandom.FRandRange(-0.5f, 0.5f) * BeltWidth;
+				const double Height = BeltRandom.FRandRange(-0.5f, 0.5f) * BeltThickness;
+				const double Dist = Orbit + Offset;
+
+				FPlanetDesc A = MakeDesc(BeltRandom, T);
+				A.Name = FString::Printf(TEXT("%s de ceinture %d"), *T.DisplayName, Belt.Num() + 1);
+				A.Location = GetActorLocation()
+					+ FVector(FMath::Cos(Angle) * Dist, FMath::Sin(Angle) * Dist, Height);
+				Belt.Add(A);
+				Transforms.Add(BeltFarTransform(Belt.Num() - 1, true));
+			}
+
+			UE_LOG(LogTemp, Warning,
+				TEXT("CEINTURE %d : %d astéroïdes, a %.1f km de l'étoile, numéros %d à %d (commande : Aller N)"),
+				b + 1, PerBelt, Orbit / 100000.0, Planets.Num() + First + 1, Planets.Num() + Belt.Num());
+		}
+
+		// Un seul composant pour toute la vue lointaine. Indice d'instance = indice dans Belt.
+		if (Transforms.Num() > 0)
+		{
+			if (!BeltInstances)
+			{
+				BeltInstances = NewObject<UInstancedStaticMeshComponent>(this);
+				BeltInstances->SetStaticMesh(SphereMesh);
+				BeltInstances->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				BeltInstances->SetCastShadow(false);
+				BeltInstances->SetupAttachment(GetRootComponent());
+				BeltInstances->RegisterComponent();
+
+				UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(FarMaterial, this);
+				Material->SetVectorParameterValue(TEXT("Color"), AsteroidTypes[0]->Color);
+				BeltInstances->SetMaterial(0, Material);
+			}
+			BeltInstances->AddInstances(Transforms, false, true);   // true = coordonnées monde
+		}
+	}
 }
 
 void AStarSystemManager::CreateFarSphere(const FPlanetDesc& Planet)
@@ -370,6 +437,9 @@ void AStarSystemManager::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
+	// Hôte (même sans écran) : les astéroïdes de ceinture proches reçoivent leurs vrais blocs.
+	if (HasAuthority()) UpdateBeltBodies(DeltaSeconds);
+
 	// De près, les vrais blocs remplacent la sphère (sinon on la verrait en creusant).
 	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
 	if (!PC || !PC->IsLocalController()) return;
@@ -387,21 +457,36 @@ void AStarSystemManager::Tick(float DeltaSeconds)
 		const double Near = (Planets[i].Radius + Planets[i].Amplitude + 64) * 100.0;
 		FarSpheres[i]->SetVisibility(FVector::Dist(View, Planets[i].Location) > Near);
 	}
+
+	// Ceintures : quatre vérifications par seconde suffisent.
+	BeltTimer += DeltaSeconds;
+	if (BeltTimer >= 0.25f)
+	{
+		BeltTimer = 0.f;
+		UpdateBeltVisibility(View);
+	}
 }
 
 void AStarSystemManager::UpdateSun(const FVector& View)
 {
 	if (Planets.Num() == 0) return;
 
-	// Le corps le plus proche de la caméra.
-	int32 Near = 0;
+	// Le corps le plus proche de la caméra : planètes, lunes, astéroïdes, puis astéroïdes de ceinture.
+	FVector NearLocation = Planets[0].Location;
+	double NearDist = FVector::DistSquared(View, NearLocation);
 	for (int32 i = 1; i < Planets.Num(); i++)
 	{
-		if (FVector::DistSquared(View, Planets[i].Location) < FVector::DistSquared(View, Planets[Near].Location)) Near = i;
+		const double D = FVector::DistSquared(View, Planets[i].Location);
+		if (D < NearDist) { NearDist = D; NearLocation = Planets[i].Location; }
+	}
+	for (const FPlanetDesc& B : Belt)
+	{
+		const double D = FVector::DistSquared(View, B.Location);
+		if (D < NearDist) { NearDist = D; NearLocation = B.Location; }
 	}
 
 	// La lumière va de l'étoile vers le corps, puis tourne pour imiter la rotation de celui-ci.
-	FVector LightDir = (Planets[Near].Location - GetActorLocation()).GetSafeNormal2D();
+	FVector LightDir = (NearLocation - GetActorLocation()).GetSafeNormal2D();
 	const AGameStateBase* State = GetWorld()->GetGameState();
 	if (DayLengthSeconds > 0.f && State)
 	{
@@ -426,4 +511,120 @@ void AStarSystemManager::UpdateSun(const FVector& View)
 	}
 	// Toujours à 20 km de la caméra (devant le dôme étoilé), du côté d'où vient la lumière.
 	StarSphere->SetWorldLocation(View - LightDir * 2000000.0);
+}
+
+FTransform AStarSystemManager::BeltFarTransform(int32 BeltIndex, bool bVisible) const
+{
+	const FPlanetDesc& A = Belt[BeltIndex];
+	// Même règle que les planètes : juste sous le relief le plus bas.
+	// Caché = échelle quasi nulle (c'est la façon de masquer UNE instance).
+	const double Scale = bVisible ? FMath::Max(2.0 * (A.Radius - A.Amplitude - 1), 1.0) : 0.0001;
+	return FTransform(FQuat::Identity, A.Location, FVector(Scale));
+}
+
+AChunkManager* AStarSystemManager::SpawnBeltBody(int32 BeltIndex)
+{
+	const int32 Index = Planets.Num() + BeltIndex;   // numéro global, après tous les autres corps
+	const FTransform Transform(Belt[BeltIndex].Location);
+
+	AChunkManager* Body = GetWorld()->SpawnActorDeferred<AChunkManager>(PlanetClass, Transform);
+	if (!Body) return nullptr;
+	Body->Desc = Belt[BeltIndex];
+	Body->PlanetIndex = Index;
+	Body->WorldName = FString::Printf(TEXT("System%d/Planet%d"), ActiveSeed, Index);
+	Body->FinishSpawning(Transform);
+	return Body;
+}
+
+void AStarSystemManager::WakeBody(int32 Index)
+{
+	if (!HasAuthority() || !GetWorld()) return;
+
+	const int32 BeltIndex = Index - Planets.Num();
+	if (BeltIndex < 0 || BeltIndex >= Belt.Num()) return;   // les autres corps existent toujours
+	if (Pinned.Num() >= 16 && !Pinned.Contains(BeltIndex)) return;   // anti-abus
+
+	Pinned.Add(BeltIndex, GetWorld()->GetTimeSeconds() + 30.0);
+	BeltBodyTimer = 1.f;   // traité au prochain Tick
+}
+
+void AStarSystemManager::UpdateBeltBodies(float DeltaSeconds)
+{
+	if (Belt.Num() == 0 || !GetWorld()) return;
+
+	BeltBodyTimer += DeltaSeconds;
+	if (BeltBodyTimer < 0.5f) return;
+	BeltBodyTimer = 0.f;
+
+	const double Now = GetWorld()->GetTimeSeconds();
+	for (auto It = Pinned.CreateIterator(); It; ++It)
+	{
+		if (It.Value() < Now) It.RemoveCurrent();
+	}
+
+	// Position de chaque joueur (l'hôte connaît tous les pions).
+	TArray<FVector> Positions;
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		const APlayerController* PC = It->Get();
+		const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+		if (Pawn) Positions.Add(Pawn->GetActorLocation());
+	}
+
+	auto IsNear = [&Positions](const FVector& Location, double Distance)
+		{
+			const double Sq = Distance * Distance;
+			for (const FVector& P : Positions)
+			{
+				if (FVector::DistSquared(P, Location) < Sq) return true;
+			}
+			return false;
+		};
+
+	// 1. Détruit ceux qui sont loin de tout le monde (marge de 50 % pour ne pas osciller).
+	//    Leurs chunks modifiés sont sauvegardés par AChunkManager::EndPlay.
+	for (auto It = BeltBodies.CreateIterator(); It; ++It)
+	{
+		AChunkManager* Body = It.Value().Get();
+		const bool bKeep = Body
+			&& (Pinned.Contains(It.Key()) || IsNear(Belt[It.Key()].Location, BeltSpawnDistance * 1.5));
+		if (bKeep) continue;
+
+		if (Body) Body->Destroy();
+		It.RemoveCurrent();
+	}
+
+	// 2. Crée ceux qui sont proches (2 par passage au plus, pour éviter un à-coup) ou demandés par Aller.
+	int32 Created = 0;
+	for (int32 k = 0; k < Belt.Num(); k++)
+	{
+		const TWeakObjectPtr<AChunkManager>* Existing = BeltBodies.Find(k);
+		if (Existing && Existing->IsValid()) continue;
+
+		const bool bPinned = Pinned.Contains(k);
+		if (!bPinned && (Created >= 2 || !IsNear(Belt[k].Location, BeltSpawnDistance))) continue;
+
+		if (AChunkManager* Body = SpawnBeltBody(k))
+		{
+			BeltBodies.Add(k, Body);
+			Created++;
+		}
+	}
+}
+
+void AStarSystemManager::UpdateBeltVisibility(const FVector& View)
+{
+	if (!BeltInstances || Belt.Num() == 0) return;
+	if (BeltHidden.Num() != Belt.Num()) BeltHidden.Init(false, Belt.Num());
+
+	for (int32 k = 0; k < Belt.Num(); k++)
+	{
+		const FPlanetDesc& A = Belt[k];
+		const double Near = (A.Radius + A.Amplitude + 64) * 100.0;   // même règle que les planètes
+		const bool bHide = FVector::DistSquared(View, A.Location) < Near * Near;
+		if (bHide == BeltHidden[k]) continue;
+
+		BeltHidden[k] = bHide;
+		BeltInstances->UpdateInstanceTransform(k, BeltFarTransform(k, !bHide), true, true);
+	}
 }

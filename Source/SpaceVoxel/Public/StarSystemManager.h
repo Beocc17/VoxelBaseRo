@@ -7,6 +7,7 @@
 class AChunkManager;
 class UStaticMesh;
 class UStaticMeshComponent;
+class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 
 // Genre de corps céleste.
@@ -73,6 +74,19 @@ public:
 	// Nombre maximal d'astéroïdes isolés (tirage de 0 à ce nombre). Sans type "astéroïde" : aucun.
 	UPROPERTY(EditAnywhere, Category = "System|Bodies") int32 MaxAsteroids = 3;
 
+	// --- Ceintures d'astéroïdes (utilisent les types "astéroïde" du JSON) ---
+	// Nombre maximal de ceintures (tirage de 1 à ce nombre). 0 = aucune.
+	UPROPERTY(EditAnywhere, Category = "System|Belts") int32 MaxBelts = 2;
+	UPROPERTY(EditAnywhere, Category = "System|Belts", meta = (ClampMin = "0", ClampMax = "5000")) int32 AsteroidsPerBelt = 300;
+	// Largeur et épaisseur d'une ceinture, en cm.
+	UPROPERTY(EditAnywhere, Category = "System|Belts") double BeltWidth = 400000.0;
+	UPROPERTY(EditAnywhere, Category = "System|Belts") double BeltThickness = 80000.0;
+	// Un astéroïde reçoit ses vrais blocs quand un joueur passe à moins de cette distance (cm).
+	UPROPERTY(EditAnywhere, Category = "System|Belts") double BeltSpawnDistance = 300000.0;
+
+	// HÔTE : crée tout de suite le corps de ceinture n° Index (même numérotation que PlanetIndex, à partir de 0).
+	void WakeBody(int32 Index);
+
 	// Matériau des géantes gazeuses (voir l'éditeur). Paramètres : ColorA, ColorB (vecteurs), Bands (scalaire).
 	UPROPERTY(EditAnywhere, Category = "System|Bodies") TObjectPtr<UMaterialInterface> GasGiantMaterial;
 
@@ -102,6 +116,10 @@ private:
 	void CreateFarSphere(const FPlanetDesc& Planet);
 	void SpawnPlanets();   // hôte uniquement
 	void UpdateSun(const FVector& View);
+	void UpdateBeltBodies(float DeltaSeconds);        // hôte : crée et détruit les astéroïdes proches
+	void UpdateBeltVisibility(const FVector& View);   // tous : cache la sphère lointaine des astéroïdes proches
+	AChunkManager* SpawnBeltBody(int32 BeltIndex);    // hôte
+	FTransform BeltFarTransform(int32 BeltIndex, bool bVisible) const;
 
 	UPROPERTY() TObjectPtr<AActor> Sun;
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> StarSphere;
@@ -112,4 +130,12 @@ private:
 
 	// Planètes principales d'abord, puis lunes, puis astéroïdes.
 	UPROPERTY() TArray<FPlanetDesc> Planets;
+	// Astéroïdes de ceinture : numéro global = Planets.Num() + indice dans ce tableau.
+	UPROPERTY() TArray<FPlanetDesc> Belt;
+	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> BeltInstances;   // un seul composant pour toute la vue lointaine
+	TArray<bool> BeltHidden;                                // même ordre que Belt
+	TMap<int32, TWeakObjectPtr<AChunkManager>> BeltBodies;  // hôte : astéroïdes qui ont leurs vrais blocs
+	TMap<int32, double> Pinned;                             // hôte : indice -> instant de fin de maintien
+	float BeltTimer = 0.f;
+	float BeltBodyTimer = 0.f;
 };
