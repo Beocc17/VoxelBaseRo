@@ -27,3 +27,4 @@
 
 Composante actuelle : Génération
 « Étape 2b terminée : chunks uniformes (FChunkData::IsUniform, MakeUniform, Materialize, TryCompact). Les chunks enfouis et aériens n'allouent plus de tableau de blocs. Prochaine : Étape 3 (types de corps : Rocheuse, Lune, GéanteGazeuse, Astéroïde). »
+« Étape 3 terminée : genres de corps (EBodyKind : Rocky, Moon, GasGiant, Asteroid), lunes fixes près de leur planète, géantes gazeuses sans chunks (sphère à bandes, M_GasGiant), astéroïdes isolés. La planète n°1 est toujours rocheuse. Lunes et astéroïdes utilisent leurs propres générateurs aléatoires. Prochaine : Étape 4 (ceintures d'astéroïdes : instanciation pour la vue lointaine, vrais blocs à l'approche). »
