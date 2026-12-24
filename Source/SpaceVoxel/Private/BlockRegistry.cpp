@@ -102,7 +102,13 @@ int32 FBlockRegistry::LoadFromDirectory(const FString& Dir)
 			Obj->TryGetStringField(TEXT("name"), Type.DisplayName);
 			Obj->TryGetBoolField(TEXT("solid"), Type.bSolid);
 			Obj->TryGetBoolField(TEXT("opaque"), Type.bOpaque);
-			
+
+			double Variation = Type.TintVariation;
+			if (Obj->TryGetNumberField(TEXT("variation"), Variation))
+			{
+				Type.TintVariation = FMath::Clamp(static_cast<float>(Variation), 0.f, 0.3f);
+			}
+
 			// Textures : "texture" = même image partout, "textures" = une image par face.
 			FString All, Top, Side, Bottom;
 			Obj->TryGetStringField(TEXT("texture"), All);

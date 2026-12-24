@@ -9,7 +9,9 @@ struct FBlockType
 	FString DisplayName;                 // nom affiché au joueur
 	FColor Color = FColor::Magenta;      // couleur de sommet (atlas de textures plus tard)
 	bool bSolid = true;                  // bloque le joueur et peut être visé
-	bool bOpaque = true;                 // cache les faces des blocs voisins
+	bool bOpaque = true;				 // cache les faces des blocs voisins
+	// Amplitude de la variation de teinte entre deux blocs de ce type (0 = aucune, 0.06 = ±6 %).
+	float TintVariation = 0.06f;
 	// Textures par face : noms de fichiers PNG sans extension. NAME_None = pas de texture.
 	FName TexTop, TexSide, TexBottom;
 
